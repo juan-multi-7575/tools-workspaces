@@ -27,3 +27,7 @@ uploads/
 # Local working files
 opencode-image-reader.ts
 docs/superpowers/
+
+# Query Hub runtime data (existing tracked files require a separate migration)
+/query-hub/data/
+/query-hub/exports/

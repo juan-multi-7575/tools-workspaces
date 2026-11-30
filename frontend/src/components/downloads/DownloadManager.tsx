@@ -38,7 +38,7 @@ export default function DownloadManager() {
 
   useEffect(() => {
     for (const t of tasks) {
-      if (sources.current[t.id]) continue
+      if (sources.current[t.id] || !['queued', 'running'].includes(t.status)) continue
       const es = new EventSource(api.downloadStreamUrl(t.id))
       sources.current[t.id] = es
       es.onmessage = (e) => {

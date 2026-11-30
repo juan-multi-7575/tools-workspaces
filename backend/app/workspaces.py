@@ -253,6 +253,11 @@ def delete_artifact(workspace_id: str, run_id: str, artifact_name: str) -> bool:
     target = artifact_path(workspace_id, run_id, artifact_name)
     if target is None:
         return False
+    media_dir = paths.workspace_root(workspace_id) / "media"
+    if media_dir.exists():
+        for link in media_dir.rglob("*"):
+            if link.is_symlink() and link.resolve() == target:
+                link.unlink()
     target.unlink()
     return True
 
@@ -266,29 +271,20 @@ def delete_workspace_media_file(workspace_id: str, filename: str) -> bool:
     # reject any filename containing path separators (traversal)
     if filename != safe_name or "/" in filename or "\\" in filename:
         return False
-    deleted_any = False
-    ws_root = paths.workspace_root(workspace_id)
-
-    # 1. Search in runs
     runs_dir = paths.workspace_runs_dir(workspace_id)
-    if runs_dir.exists():
-        for f in runs_dir.glob(f"*/artifacts/{safe_name}"):
-            if f.is_file() or f.is_symlink():
-                f.unlink(missing_ok=True)
-                deleted_any = True
-
-    # 2. Search in media folder
-    media_dir = paths.workspace_media_dir(workspace_id)
-    if media_dir.exists():
-        for f in media_dir.glob(f"**/{safe_name}"):
-            if f.is_file() or f.is_symlink():
-                # ensure exact name match (defense against any residual glob)
-                if f.name != safe_name:
-                    continue
-                f.unlink(missing_ok=True)
-                deleted_any = True
-
-    return deleted_any
+    matches = [f for f in runs_dir.glob(f"*/artifacts/{safe_name}") if f.is_file() or f.is_symlink()]
+    if len(matches) > 1:
+        raise ValueError("Multiple artifacts have this name; delete a specific run artifact")
+    if matches:
+        return delete_artifact(workspace_id, matches[0].parent.parent.name, safe_name)
+    media_dir = paths.workspace_root(workspace_id) / "media"
+    media = [f for f in media_dir.glob(f"**/{safe_name}") if f.is_file() or f.is_symlink()] if media_dir.exists() else []
+    if len(media) > 1:
+        raise ValueError("Multiple media files have this name")
+    if not media:
+        return False
+    media[0].unlink()
+    return True
 
 
 def trim_artifact(workspace_id: str, run_id: str, artifact_name: str, regions: list[dict[str, Any]]) -> list[str] | None:
@@ -385,12 +381,7 @@ def list_workspace_media(workspace_id: str) -> dict[str, Any]:
                 if resolved in seen_paths:
                     continue
                 seen_paths.add(resolved)
-                # Global dedup by filename: keep only the newest occurrence of same name
-                # This prevents the duplicate subtitle cards seen when same video was run twice
                 lower_name = f.name.lower()
-                if lower_name in seen_names:
-                    # Keep the newer (already stored is newer due to reverse mtime sort). Skip older duplicate.
-                    continue
                 cat = _categorize_file(f.name)
                 f_item = {
                     "name": f.name,
@@ -554,6 +545,8 @@ def mux_subtitles_to_video(
     dest.mkdir(parents=True, exist_ok=True)
 
     out_filename = output_name or f"{v_src.stem}_{'burned' if burn_in else 'subtitled'}.mp4"
+    if Path(out_filename).name != out_filename or out_filename in (".", ".."):
+        raise ValueError("output_name must be a filename")
     out_path = dest / out_filename
 
     if burn_in:

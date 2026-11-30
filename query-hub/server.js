@@ -1,6 +1,7 @@
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { exportAllFiles } from './scripts/export-files.js';
 
@@ -19,6 +20,7 @@ async function readData() {
   } catch (err) {
     if (err.code === 'ENOENT') {
       const initial = { project: 'Agent Query Workspace', queries: [] };
+      await fs.mkdir(path.dirname(DATA_FILE), { recursive: true });
       await fs.writeFile(DATA_FILE, JSON.stringify(initial, null, 2), 'utf-8');
       return initial;
     }
@@ -28,10 +30,10 @@ async function readData() {
 
 // Helper to safely write queries database
 async function writeData(data) {
-  const tmp = `${DATA_FILE}.tmp.${Date.now()}`;
+  const tmp = `${DATA_FILE}.tmp.${randomUUID()}`;
   await fs.writeFile(tmp, JSON.stringify(data, null, 2), 'utf-8');
   await fs.rename(tmp, DATA_FILE);
-  exportAllFiles().catch((e) => console.error('[AutoExport Error]:', e.message));
+  await exportAllFiles().catch((e) => console.error('[AutoExport Error]:', e.message));
 }
 
 function uid(prefix = 'q') {
@@ -64,7 +66,6 @@ function parseBody(req) {
 function sendJson(res, statusCode, data) {
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
-    'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization',
   });
@@ -110,21 +111,38 @@ function formatMarkdown(data, queryId = null) {
   return md;
 }
 
+let lastMutation = Promise.resolve();
+
 const server = http.createServer(async (req, res) => {
   const urlObj = new URL(req.url, `http://${req.headers.host}`);
   const pathname = urlObj.pathname;
   const method = req.method;
 
+  // This server can write files and has no account system. Reject browser
+  // cross-origin requests and non-local Host headers (including DNS rebinding).
+  const host = urlObj.hostname;
+  const origin = req.headers.origin;
+  if (!['localhost', '127.0.0.1', '[::1]'].includes(host) ||
+      (origin && origin !== `http://${req.headers.host}`)) {
+    return sendJson(res, 403, { error: 'Local same-origin access only' });
+  }
+
   // Handle CORS preflight
   if (method === 'OPTIONS') {
     res.writeHead(204, {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+        'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
       'Access-Control-Allow-Headers': 'Content-Type, Authorization',
     });
     return res.end();
   }
 
+  // Serialize each complete read-modify-write transaction, not just rename.
+  let release;
+  if (method !== 'GET' && method !== 'HEAD' || pathname === '/api/export/files' || pathname === '/api/export/save-to-disk') {
+    const previous = lastMutation;
+    lastMutation = new Promise(resolve => { release = resolve; });
+    await previous;
+  }
   try {
     // API: Health check
     if (pathname === '/api/health') {
@@ -355,8 +373,7 @@ const server = http.createServer(async (req, res) => {
         const jsonStr = JSON.stringify(exportData, null, 2);
         const headers = {
           'Content-Type': 'application/json; charset=utf-8',
-          'Access-Control-Allow-Origin': '*',
-        };
+                  };
         if (shouldDownload) {
           headers['Content-Disposition'] = `attachment; filename="${filenameBase}.json"`;
         }
@@ -366,8 +383,7 @@ const server = http.createServer(async (req, res) => {
         const md = formatMarkdown(data, queryId);
         const headers = {
           'Content-Type': 'text/markdown; charset=utf-8',
-          'Access-Control-Allow-Origin': '*',
-        };
+                  };
         if (shouldDownload) {
           headers['Content-Disposition'] = `attachment; filename="${filenameBase}.md"`;
         }
@@ -390,8 +406,24 @@ const server = http.createServer(async (req, res) => {
 
       if (targetPath) {
         const data = await readData();
-        const fullPath = path.isAbsolute(targetPath) ? targetPath : path.join(__dirname, targetPath);
+        const exportDir = path.resolve(__dirname, 'exports');
+        if (typeof targetPath !== 'string' || path.basename(targetPath) !== targetPath || targetPath === '.' || targetPath === '..') {
+          return sendJson(res, 403, { error: 'Export path must be a filename' });
+        }
+        const fullPath = path.resolve(exportDir, targetPath);
+        if (!fullPath.startsWith(exportDir + path.sep)) {
+          return sendJson(res, 403, { error: 'Export path must be inside the exports directory' });
+        }
+        await fs.mkdir(exportDir, { recursive: true });
         await fs.mkdir(path.dirname(fullPath), { recursive: true });
+        const root = await fs.realpath(exportDir);
+        const parent = await fs.realpath(path.dirname(fullPath));
+        if (parent !== root && !parent.startsWith(root + path.sep)) {
+          return sendJson(res, 403, { error: 'Export path escapes exports directory' });
+        }
+        try {
+          if ((await fs.lstat(fullPath)).isSymbolicLink()) return sendJson(res, 403, { error: 'Symlinks are not allowed' });
+        } catch (e) { if (e.code !== 'ENOENT') throw e; }
         if (format === 'json') {
           await fs.writeFile(fullPath, JSON.stringify(data, null, 2), 'utf-8');
         } else {
@@ -439,10 +471,13 @@ const server = http.createServer(async (req, res) => {
   } catch (err) {
     console.error('Server error:', err);
     return sendJson(res, 500, { error: err.message || 'Internal Server Error' });
+  } finally {
+    if (release) release();
   }
 });
 
-server.listen(PORT, '0.0.0.0', () => {
+await readData(); // Initialize the database before accepting concurrent requests.
+server.listen(PORT, '127.0.0.1', () => {
   console.log(`[QueryHub] Server running at http://localhost:${PORT}`);
   console.log(`[QueryHub] Data file: ${DATA_FILE}`);
 });

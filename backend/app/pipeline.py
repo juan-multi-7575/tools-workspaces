@@ -74,5 +74,7 @@ async def run_pipeline(
         save_run_meta(workspace_id, run_id, record)
         produced.append({"step_index": idx, "artifacts": result.artifacts})
         results.append(record)
+        if result.status != "completed":
+            break
 
     return results

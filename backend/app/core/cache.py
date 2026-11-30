@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 from pathlib import Path
 from typing import Any
 
@@ -99,7 +100,7 @@ def detect_existing_artifacts(workspace_id: str, nodes: list[dict[str, Any]], pa
                 if not p.exists() or p.stat().st_size == 0:
                     continue
                 art_url = art.get("params", {}).get("url") or art.get("params", {}).get("link")
-                if art_url and str(art_url).strip() == str(url).strip() and art.get("status") == "completed":
+                if art.get("tool_id") == tool_id and art_url and str(art_url).strip() == str(url).strip() and art.get("status") == "completed":
                     # For downloader, param match is lenient (different format_preset intentionally creates different artifacts via separate runs, but we still allow reuse for same url)
                     # For translatable steps, enforce strict match — handled in Case B/tool-specific cache
                     if art.get("tool_id") == tool_id and not _params_compatible(art.get("params", {}), node_params):
@@ -120,7 +121,7 @@ def detect_existing_artifacts(workspace_id: str, nodes: list[dict[str, Any]], pa
                     or art.get("params", {}).get("input_file")
                 )
                 matched = False
-                if art_input and str(art_input).strip() == str(input_path).strip() and art.get("status") == "completed":
+                if art.get("tool_id") == tool_id and art_input and str(art_input).strip() == str(input_path).strip() and art.get("status") == "completed":
                     matched = True
                 elif input_stem and Path(art["name"]).stem.lower() == input_stem and art.get("tool_id") == tool_id and art.get("status") == "completed":
                     matched = True
@@ -147,24 +148,48 @@ def detect_existing_artifacts(workspace_id: str, nodes: list[dict[str, Any]], pa
     }
 
 
-def find_cached_artifacts_for_node(
-    workspace_id: str,
-    tool_id: str,
-    params: dict[str, Any],
-) -> list[Artifact] | None:
-    """Check if valid cached artifacts exist for a given tool execution."""
-    res = detect_existing_artifacts(workspace_id, [{"id": "check", "tool_id": tool_id, "params": params}], {"check": params})
-    if not res["has_existing"] or not res["matches"]:
+def cache_key(tool_id: str, params: dict[str, Any]) -> str | None:
+    """Content-address file inputs; old manifests without a key are never reused."""
+    input_keys = {"input_path", "file", "input_file", "video_path", "audio_path", "file_path", "path", "input_pdf"}
+    fingerprints = {}
+    has_input = bool(params.get("url") or params.get("link"))
+    for key in input_keys:
+        value = params.get(key)
+        if not value:
+            continue
+        values = value if isinstance(value, list) else [value]
+        hashes = []
+        for item in values:
+            file = paths.resolve_input_file(str(item))
+            if not file or not file.is_file():
+                return None
+            digest = hashlib.sha256()
+            with file.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            hashes.append(digest.hexdigest())
+        fingerprints[key] = hashes
+        has_input = True
+    if not has_input:
         return None
+    encoded = json.dumps({"tool": tool_id, "params": params, "inputs": fingerprints}, sort_keys=True, default=str)
+    return hashlib.sha256(encoded.encode()).hexdigest()
 
-    artifacts_info = res["matches"][0].get("artifacts", [])
-    if not artifacts_info:
+
+def find_cached_artifacts_for_node(workspace_id: str, tool_id: str, params: dict[str, Any], key: str | None = None) -> list[Artifact] | None:
+    key = key or cache_key(tool_id, params)
+    if not key:
         return None
-
-    cached_artifacts: list[Artifact] = []
-    for info in artifacts_info:
-        p = Path(info["path"])
-        if p.exists() and p.is_file() and p.stat().st_size > 0:
-            cached_artifacts.append(Artifact(path=str(p), name=p.name, kind=PortKind.any))
-
-    return cached_artifacts if cached_artifacts else None
+    runs = paths.workspace_runs_dir(workspace_id)
+    for run in sorted(runs.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+        manifest = run / "manifest.json"
+        try:
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+            if data.get("status") != "completed" or data.get("tool_id") != tool_id or data.get("cache_key") != key:
+                continue
+            artifacts = [Artifact(**item) for item in data.get("artifacts", [])]
+            if artifacts and all(Path(a.path).is_file() and Path(a.path).stat().st_size > 0 for a in artifacts):
+                return artifacts
+        except (OSError, ValueError, TypeError):
+            continue
+    return None

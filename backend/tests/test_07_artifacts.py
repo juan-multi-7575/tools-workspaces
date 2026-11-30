@@ -166,7 +166,8 @@ def test_get_recent_artifacts(client, workspace_with_run):
     ],
 )
 def test_subtitle_artifact_content_returns_text_envelope(client, tmp_path, suffix, content):
-    artifact = tmp_path / f"captions{suffix}"
+    from app import paths
+    artifact = paths.UPLOADS / f"captions{suffix}"
     artifact.write_text(content, encoding="utf-8")
 
     response = client.get("/api/artifacts/content", params={"path": str(artifact)})
@@ -182,7 +183,8 @@ def test_subtitle_artifact_content_returns_text_envelope(client, tmp_path, suffi
 
 def test_json_artifact_content_keeps_text_envelope(client, tmp_path):
     content = '{"cues": []}'
-    artifact = tmp_path / "captions.json"
+    from app import paths
+    artifact = paths.UPLOADS / "captions.json"
     artifact.write_text(content, encoding="utf-8")
 
     response = client.get("/api/artifacts/content", params={"path": str(artifact)})

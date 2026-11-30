@@ -35,6 +35,19 @@ class DAGValidationResult(BaseModel):
     topological_order: list[str] = Field(default_factory=list)
 
 
+def port_types(tool, port: str, direction: str) -> list[str] | None:
+    """Resolve named ports, or legacy canvas handles that use kind names."""
+    manifest = tool.manifest
+    declared = manifest.output_ports if direction == "output" else manifest.input_ports
+    kinds = manifest.output_kinds if direction == "output" else manifest.input_kinds
+    if port == "default":
+        return [p.mime_type or p.kind for p in declared] if declared else (kinds or ["any"])
+    if declared:
+        match = next((p for p in declared if p.name == port), None)
+        return [match.mime_type or match.kind] if match else None
+    return [port] if port in kinds else None
+
+
 def validate_dag(spec: DAGPipelineSpec) -> DAGValidationResult:
     """Validates that:
     1. All nodes refer to registered tools.
@@ -67,8 +80,10 @@ def validate_dag(spec: DAGPipelineSpec) -> DAGValidationResult:
         tgt_tool = get(node_map[edge.target_node].tool_id)
 
         # Port compatibility check
-        src_kinds = src_tool.manifest.output_kinds or ["any"]
-        tgt_kinds = tgt_tool.manifest.input_kinds or ["any"]
+        src_kinds = port_types(src_tool, edge.source_port, "output")
+        tgt_kinds = port_types(tgt_tool, edge.target_port, "input")
+        if src_kinds is None or tgt_kinds is None:
+            return DAGValidationResult(valid=False, error=f"Unknown port on edge {edge.source_node} -> {edge.target_node}")
 
         if not any(is_assignable(o, i) for o in src_kinds for i in tgt_kinds):
             return DAGValidationResult(

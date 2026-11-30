@@ -168,15 +168,8 @@ export interface CanvasState {
   viewport?: { x: number; y: number; zoom: number }
 }
 
-export const API_BASE =
-  typeof window !== 'undefined' &&
-  window.location.port !== '8000' &&
-  (window.location.port === '5173' ||
-    window.location.port === '3000' ||
-    window.location.hostname === 'localhost' ||
-    window.location.hostname === '127.0.0.1')
-    ? `http://${window.location.hostname || '127.0.0.1'}:8000`
-    : ''
+// All browser traffic stays same-origin; Vite proxies /api during development.
+export const API_BASE = ''
 
 export function resolveUrl(path: string): string {
   if (path.startsWith('http://') || path.startsWith('https://')) {
