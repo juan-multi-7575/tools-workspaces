@@ -34,6 +34,7 @@ class ToolRunContext(BaseModel):
 
 
 class Artifact(BaseModel):
+    port: str | None = None
     path: str
     kind: PortKind = PortKind.any
     name: str

@@ -40,7 +40,7 @@ export default function RemoteControlPage() {
       setRotating(false)
     }
   }
-  const isLocalhostUrl = /^(https?:\/\/)(localhost|127\.0\.0\.1)(:\d+)?\//i.test(connectUrl)
+  const isLocalhostUrl = !connectUrl || /^(https?:\/\/)(localhost|127\.0\.0\.1)(:\d+)?\//i.test(connectUrl)
 
   const copyToken = () => {
     if (!token) return
@@ -59,7 +59,7 @@ export default function RemoteControlPage() {
 
   useEffect(() => {
     for (const t of tasks) {
-      if (sources.current[t.id]) continue
+      if (sources.current[t.id] || !['queued', 'running'].includes(t.status)) continue
       try {
         const es = new EventSource(api.downloadStreamUrl(t.id))
         sources.current[t.id] = es
@@ -123,13 +123,9 @@ export default function RemoteControlPage() {
           )}
         </div>
         <p className="mt-1 text-xs text-brand-caramel-text">
-          Pair with any mobile device or secondary computer on the local network for remote download control.
+          LAN pairing is disabled while the application is restricted to this machine for security.
         </p>
-        <ol className="mt-2 space-y-1 text-xs text-brand-caramel-text list-decimal list-inside">
-          <li>Connect your phone to the same Wi-Fi as this machine.</li>
-          <li>Scan the QR code below (it encodes the connection URL).</li>
-          <li>Enter the session token when asked — a new token is issued on every server restart.</li>
-        </ol>
+        <p className="mt-2 text-xs text-brand-caramel-text">Do not expose the server to your network. The QR code and token below only work on this machine.</p>
       </div>
 
       {/* QR Pairing & Connection Details */}
@@ -191,8 +187,7 @@ export default function RemoteControlPage() {
             {isLocalhostUrl && (
               <div className="rounded-xl border border-brand-caramel/50 bg-warning/20 p-3 text-xs text-brand-espresso leading-relaxed">
                 <span className="font-bold">Heads up:</span> you opened this page via localhost, so this URL and QR
-                only work on this machine. To pair a phone, open this page through your LAN address instead
-                (e.g. <span className="font-mono">http://&lt;your-lan-ip&gt;:8000/remote</span>) and re-scan.
+                only work on this machine. Phone pairing is unavailable until authenticated remote access is implemented.
               </div>
             )}
             <div className="rounded-xl border border-brand-sage/70 bg-brand-cream-dark/50 p-3 font-mono text-xs text-brand-caramel-text space-y-1">

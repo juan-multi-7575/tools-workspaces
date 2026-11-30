@@ -71,9 +71,10 @@ export default function WorkspaceMediaExplorer({
     setTimeout(() => setCopiedPath(null), 2000)
   }
 
-  const handleDeleteFile = async (filename: string) => {
+  const handleDeleteFile = async (filename: string, runId: string | undefined) => {
+    if (!runId) return
     if (confirm(`Permanently delete "${filename}"?`)) {
-      await api.deleteWorkspaceMedia(workspaceId, filename)
+      await api.deleteArtifact(workspaceId, runId, filename)
       loadMedia()
     }
   }
@@ -270,7 +271,7 @@ export default function WorkspaceMediaExplorer({
                     <button
                       onClick={() => {
                         if (confirm(`Permanently delete all files in package "${pkg.title}"?`)) {
-                          Promise.all(pkg.all_files.map((f) => api.deleteWorkspaceMedia(workspaceId, f.name))).then(() =>
+                          Promise.all(pkg.all_files.filter((f) => f.run_id).map((f) => api.deleteArtifact(workspaceId, f.run_id!, f.name))).then(() =>
                             loadMedia(),
                           )
                         }
@@ -341,7 +342,7 @@ export default function WorkspaceMediaExplorer({
                           <Download className="size-3" />
                         </a>
                         <button
-                          onClick={() => handleDeleteFile(file.name)}
+                          onClick={() => handleDeleteFile(file.name, file.run_id)}
                           title="Delete file"
                           className="p-1 rounded-lg border border-brand-sage bg-surface-white text-brand-caramel-text hover:bg-accent-contrast/15 hover:text-accent-contrast transition-all"
                         >
@@ -433,7 +434,7 @@ export default function WorkspaceMediaExplorer({
                           Download
                         </a>
                         <button
-                          onClick={() => handleDeleteFile(file.name)}
+                          onClick={() => handleDeleteFile(file.name, file.run_id)}
                           title="Delete file"
                           className="p-1 rounded-lg border border-brand-sage bg-brand-cream-dark text-brand-caramel-text hover:bg-accent-contrast/15 hover:text-accent-contrast transition-all"
                         >

@@ -168,7 +168,7 @@ The server exposes a zero-dependency REST API for headless agent communication:
 ### 3. Server-Side Disk Export Trigger
 - **`POST /api/export/save-to-disk`**
   - **Description:** Triggers the server to update `exports/FULL_COMPILATION.md` and `exports/compilation.json`.
-  - **Optional Body:** `{ "targetPath": "custom/path.md", "format": "md" }`
+  - **Optional Body:** `{ "targetPath": "custom.md", "format": "md" }`
 
 ### 4. Query CRUD Operations
 - **`GET /api/queries`**: List all queries.
@@ -214,3 +214,11 @@ query-hub/
 ├── package.json
 └── README.md
 ```
+
+## Local security
+
+The server binds to `127.0.0.1` and rejects non-local Host and cross-origin
+browser requests. Do not expose it on a public interface. Direct export targets must be filenames inside `query-hub/exports/`. Changes
+are serialized within a single server process; do not run multiple servers
+against the same data directory. Run `node --test query-hub/tests/*.test.js`
+from the repository root for the server regression test.

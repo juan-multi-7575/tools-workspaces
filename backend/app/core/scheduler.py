@@ -5,8 +5,9 @@ import uuid
 from typing import Any, Callable, Awaitable
 from pathlib import Path
 
-from app.core.dag import DAGPipelineSpec, validate_dag
-from app.core.cache import find_cached_artifacts_for_node
+from app.core.dag import DAGPipelineSpec, validate_dag, port_types
+from app.core.ports import is_assignable
+from app.core.cache import find_cached_artifacts_for_node, cache_key
 from app import paths
 from app.paths import run_dir
 from app.registry import get
@@ -89,12 +90,39 @@ async def execute_dag_pipeline(
         tool = get(node.tool_id)
         params = dict(node.params or {})
 
-        # Wire inputs from upstream dependencies
-        for upstream_id in edges_to[node_id]:
-            upstream_arts = artifacts_by_node.get(upstream_id, [])
-            for art in upstream_arts:
-                params.setdefault(tool.input_param, art.path)
+        # Route each edge using the selected ports and artifact types. Do not
+        # silently discard fan-in to a single-valued legacy input.
+        routing_error = None
+        assigned: set[str] = set()
+        for edge in (e for e in spec.edges if e.target_node == node_id):
+            source_tool = get(node_map[edge.source_node].tool_id)
+            src_types = port_types(source_tool, edge.source_port, "output") or []
+            tgt_types = port_types(tool, edge.target_port, "input") or []
+            source_declared = source_tool.manifest.output_ports or []
+            target_declared = tool.manifest.input_ports or []
+            target_spec = next((p for p in target_declared if p.name == edge.target_port), None)
+            target_param = target_spec.name if target_spec else tool.input_param
+            candidates = []
+            for art in artifacts_by_node.get(edge.source_node, []):
+                if source_declared and edge.source_port != "default" and art.port and art.port != edge.source_port:
+                    continue
+                if any(is_assignable(art.mime_type or art.kind, kind) for kind in src_types) and any(
+                    is_assignable(art.mime_type or art.kind, kind) for kind in tgt_types
+                ):
+                    candidates.append(art)
+            if len(candidates) != 1:
+                routing_error = f"Edge {edge.source_node} -> {node_id} has {len(candidates)} compatible artifacts; exactly one is required"
                 break
+            if target_param in assigned and not (target_spec and target_spec.cardinality == "multiple"):
+                routing_error = f"Multiple edges feed single input '{target_param}'"
+                break
+            if target_spec and target_spec.cardinality == "multiple":
+                if target_param not in assigned:
+                    params[target_param] = []
+                params[target_param].append(candidates[0].path)
+            else:
+                params.setdefault(target_param, candidates[0].path)
+            assigned.add(target_param)
 
         run_id = uuid.uuid4().hex[:12]
         dest = run_dir(workspace_id, run_id)
@@ -106,17 +134,32 @@ async def execute_dag_pipeline(
         })
 
         # 1. Smart Cache / Reuse Check (if enabled)
+        key = await asyncio.to_thread(cache_key, tool.manifest.id, params)
         cached_arts = None
-        if getattr(spec, "cache_policy", "recompute") == "reuse":
+        if not routing_error and getattr(spec, "cache_policy", "recompute") == "reuse":
             try:
-                cached_arts = find_cached_artifacts_for_node(workspace_id, tool.manifest.id, params)
+                cached_arts = find_cached_artifacts_for_node(workspace_id, tool.manifest.id, params, key)
             except Exception:
                 cached_arts = None
 
-        if cached_arts:
-            # Skip heavy execution and reuse existing artifacts directly
-            res = ToolResult(artifacts=cached_arts, status="completed", duration_seconds=0.0)
-            is_cached = True
+        if routing_error:
+            res = ToolResult(artifacts=[], status="failed", error=routing_error)
+            is_cached = False
+        elif cached_arts:
+            # A new run must own its files, so deleting the source run cannot
+            # invalidate this run's history or downstream inputs.
+            import shutil
+            copied = []
+            try:
+                for art in cached_arts:
+                    target = dest / art.name
+                    shutil.copy2(art.path, target)
+                    copied.append(art.model_copy(update={"path": str(target)}))
+                res = ToolResult(artifacts=copied, status="completed", duration_seconds=0.0)
+                is_cached = True
+            except OSError as exc:
+                res = ToolResult(artifacts=[], status="failed", error=f"Could not copy cached artifacts: {exc}")
+                is_cached = False
         else:
             is_cached = False
             ctx = ToolRunContext(
@@ -182,6 +225,7 @@ async def execute_dag_pipeline(
             "artifacts": [a.model_dump() for a in res.artifacts],
             "duration_seconds": res.duration_seconds,
             "cached": is_cached,
+            "cache_key": key,
         }
 
         save_run_meta(workspace_id, run_id, record)

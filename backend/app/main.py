@@ -79,10 +79,12 @@ async def lifespan(app: FastAPI):
     task.cancel()
 
 
-from fastapi.middleware.cors import CORSMiddleware
+from urllib.parse import urlsplit
+from fastapi.responses import JSONResponse
 
 app = FastAPI(title="Multi-Tool Platform", version="0.1.0", lifespan=lifespan)
 STREAM_HEARTBEAT_SECONDS = 15.0
+UPLOAD_MAX_BYTES = 512 * 1024 * 1024
 ACTIVE_ROUTE_PIPELINES: set[str] = set()
 
 
@@ -102,13 +104,23 @@ async def pipeline_status(workspace_id: str):
 async def health():
     return {"status": "ok", "version": app.version}
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+@app.middleware("http")
+async def local_security_boundary(request: Request, call_next):
+    # The workbench can execute arbitrary code. It is intentionally local-only;
+    # Host and Origin checks also prevent browser DNS-rebinding / cross-site access.
+    host = request.url.hostname or ""
+    peer = request.client.host if request.client else ""
+    if peer not in {"127.0.0.1", "::1", "testclient"}:
+        return JSONResponse(status_code=403, content={"error": "Local access only"})
+    if host not in {"localhost", "127.0.0.1", "::1", "testserver"}:
+        return JSONResponse(status_code=403, content={"error": "Local access only"})
+    origin = request.headers.get("origin")
+    if origin:
+        parsed = urlsplit(origin)
+        if parsed.scheme not in {"http", "https"} or parsed.netloc.lower() != request.headers.get("host", "").lower():
+            return JSONResponse(status_code=403, content={"error": "Cross-origin access denied"})
+    return await call_next(request)
+
 
 
 @app.get("/api/tools")
@@ -245,6 +257,9 @@ async def execute_tool(tool_id: str, payload: dict):
 @app.get("/api/artifacts/content")
 async def get_artifact_content(path: str):
     p = Path(path).resolve()
+    roots = (paths.UPLOADS, paths.DOWNLOADS, paths.WORKSPACES)
+    if not any(p.is_relative_to(root.resolve()) for root in roots):
+        raise HTTPException(status_code=403, detail="Path is outside artifact storage")
     if not p.exists() or not p.is_file():
         raise HTTPException(status_code=404, detail="File not found")
     if p.suffix in (".json", ".txt", ".md", ".log", ".html", ".csv", ".srt", ".vtt"):
@@ -281,7 +296,7 @@ async def get_recent_artifacts():
                 })
     up_base = paths.uploads_dir()
     if up_base.exists():
-        for f in up_base.glob("*"):
+        for f in up_base.glob("**/*"):
             if f.is_file():
                 out.append({
                     "name": f.name,
@@ -297,43 +312,57 @@ async def get_recent_artifacts():
 @app.post("/api/upload")
 async def upload_file(request: Request):
     """Upload any local file (e.g. subtitle, audio, video) and return its server path."""
-    paths.UPLOADS.mkdir(parents=True, exist_ok=True)
-    content_type = request.headers.get("content-type", "")
-    filename = request.query_params.get("filename") or request.headers.get("x-filename")
-    content = b""
-
-    if "multipart/form-data" in content_type.lower():
-        import email
-        from email import policy
-        body = await request.body()
-        msg_header = f"Content-Type: {content_type}\r\n\r\n".encode("utf-8")
-        msg = email.message_from_bytes(msg_header + body, policy=policy.default)
-        for part in msg.walk():
-            part_filename = part.get_filename()
-            if part_filename:
-                filename = part_filename
-                payload = part.get_payload(decode=True)
-                if payload is not None:
-                    content = payload
-                break
-    else:
-        content = await request.body()
-
-    if not filename:
-        import uuid
-        filename = f"upload_{uuid.uuid4().hex[:8]}"
-
     from urllib.parse import unquote
-    filename = Path(unquote(filename)).name
-    dest = paths.UPLOADS / filename
-    dest.write_bytes(content)
+    from starlette.datastructures import UploadFile
+    import shutil
 
-    return {
-        "name": filename,
-        "path": str(dest.resolve()),
-        "size": len(content),
-        "kind": dest.suffix.replace(".", "").lower() or "file",
-    }
+    # Count bytes as they arrive, including multipart overhead, rather than
+    # trusting Content-Length. Starlette spools multipart files to disk.
+    limit = UPLOAD_MAX_BYTES
+    received = 0
+    original_receive = request._receive
+    async def bounded_receive():
+        nonlocal received
+        message = await original_receive()
+        received += len(message.get("body", b""))
+        if received > limit:
+            raise HTTPException(status_code=413, detail="Upload too large")
+        return message
+    request._receive = bounded_receive
+    filename = request.query_params.get("filename") or request.headers.get("x-filename")
+    upload = None
+    if "multipart/form-data" in request.headers.get("content-type", "").lower():
+        form = await request.form()
+        upload = next((v for _, v in form.multi_items() if isinstance(v, UploadFile)), None)
+        if upload is None:
+            raise HTTPException(status_code=400, detail="File is required")
+        filename = upload.filename
+    filename = Path(unquote(filename or f"upload_{uuid.uuid4().hex[:8]}")).name
+    if filename in ("", ".", ".."):
+        raise HTTPException(status_code=400, detail="Invalid filename")
+    folder = paths.UPLOADS / uuid.uuid4().hex
+    folder.mkdir(parents=True, exist_ok=False)
+    dest = folder / filename
+    size = 0
+    try:
+        with dest.open("xb") as out:
+            if upload is not None:
+                while chunk := await upload.read(1024 * 1024):
+                    size += len(chunk)
+                    out.write(chunk)
+            else:
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    out.write(chunk)
+    except BaseException:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    finally:
+        if upload is not None:
+            await upload.close()
+    return {"name": filename, "path": str(dest.resolve()), "size": size,
+            "kind": dest.suffix.replace(".", "").lower() or "file"}
+
 
 
 
@@ -404,7 +433,7 @@ async def run_workspace_pipeline_stream(workspace_id: str, payload: dict):
             any_failed = any(r.get("status") == "failed" for r in results)
             await enqueue({
                 "type": "pipeline_finished",
-                "status": "failed" if any_failed else "completed",
+                "status": "failed" if any_failed else ("cancelled" if any(r.get("status") == "cancelled" for r in results) else "completed"),
                 "results": stream_public_data(results),
             })
         except Exception as e:
@@ -579,7 +608,10 @@ async def delete_artifact_route(workspace_id: str, run_id: str, artifact_name: s
 @app.delete("/api/workspaces/{workspace_id}/media/{filename}")
 async def delete_workspace_media_route(workspace_id: str, filename: str):
     """Deletes a media item and its corresponding symlinks/artifacts across the workspace."""
-    return {"deleted": delete_workspace_media_file(workspace_id, filename)}
+    try:
+        return {"deleted": delete_workspace_media_file(workspace_id, filename)}
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
 
 
 @app.post("/api/workspaces/{workspace_id}/runs/{run_id}/artifacts/{artifact_name}/trim")
@@ -637,12 +669,20 @@ async def stream_download(task_id: str):
         raise HTTPException(status_code=404, detail=public_error("ARTIFACT_NOT_FOUND", "Requested resource not found."))
 
     async def event_stream():
-        queue = task.progress_queue
+        last_sequence = 0
         while True:
-            msg = await queue.get()
-            yield f"data: {json.dumps(msg)}\n\n"
-            if msg.get("status") in ("completed", "failed", "cancelled"):
+            for sequence, msg in task.progress_queue.snapshot():
+                if sequence <= last_sequence:
+                    continue
+                last_sequence = sequence
+                # Only the manager can declare the final state.
+                if msg.get("status") not in ("completed", "failed", "cancelled"):
+                    update = {**msg, "status": "running", "progress": msg}
+                    yield f"data: {json.dumps(update)}\n\n"
+            if task.status in ("completed", "failed", "cancelled"):
+                yield f"data: {json.dumps({'status': task.status, 'error': task.error, 'progress': task.progress_queue.latest})}\n\n"
                 break
+            await asyncio.sleep(0.2)
 
     return StreamingResponse(event_stream(), media_type="text/event-stream")
 

@@ -1,6 +1,7 @@
 import asyncio
 import os
 import re
+import signal
 import subprocess
 import time
 from collections import deque
@@ -27,7 +28,12 @@ def _safe_put(queue: Any, msg: dict, loop: asyncio.AbstractEventLoop | None = No
         return
     if loop is not None and loop.is_running():
         try:
-            loop.call_soon_threadsafe(queue.put_nowait, msg)
+            def put_safely():
+                try:
+                    queue.put_nowait(msg)
+                except asyncio.QueueFull:
+                    pass
+            loop.call_soon_threadsafe(put_safely)
             return
         except Exception:
             pass
@@ -431,14 +437,44 @@ def execute_ydl(
 
     downloaded_targets: list[Path] = []
 
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=_ytdlp_env())
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=_ytdlp_env(), start_new_session=os.name != "nt")
+    # Monitor independently of stdout: a stalled child may never emit a line.
+    import threading
+    monitor_done = threading.Event()
+    stopped = []
+    def monitor():
+        while not monitor_done.wait(0.1):
+            reason = None
+            if cancel_event is not None and cancel_event.is_set():
+                reason = "cancelled"
+            elif deadline is not None and time.monotonic() > deadline:
+                reason = "timeout"
+            if reason:
+                stopped.append(reason)
+                try:
+                    if os.name != "nt":
+                        os.killpg(proc.pid, signal.SIGTERM)
+                    else:
+                        proc.terminate()
+                    # A descendant may keep stdout open after the parent exits.
+                    if not monitor_done.wait(2):
+                        if os.name != "nt":
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        else:
+                            proc.kill()
+                except (ProcessLookupError, OSError):
+                    pass
+                return
+    # Real subprocesses have a pid; this also keeps simple test doubles usable.
+    if hasattr(proc, "pid"):
+        threading.Thread(target=monitor, daemon=True).start()
     try:
         assert proc.stdout is not None
         for line in proc.stdout:
-            if deadline is not None and time.monotonic() > deadline:
+            if not hasattr(proc, "pid") and deadline is not None and time.monotonic() > deadline:
                 proc.terminate()
                 raise RuntimeError(f"yt-dlp timed out after {timeout:.0f}s")
-            if cancel_event is not None and getattr(cancel_event, "is_set", lambda: False)():
+            if not hasattr(proc, "pid") and cancel_event is not None and getattr(cancel_event, "is_set", lambda: False)():
                 proc.terminate()
                 raise YdlCancelledError("cancelled")
             msg = _parse_progress(line)
@@ -470,6 +506,10 @@ def execute_ydl(
                         if p.exists() and p.is_file():
                             downloaded_targets.append(p)
         proc.wait()
+        if stopped:
+            if stopped[0] == "cancelled":
+                raise YdlCancelledError("cancelled")
+            raise RuntimeError(f"yt-dlp timed out after {timeout:.0f}s")
         if proc.returncode != 0:
             err_msg = "\n".join(error_lines)
             if err_msg:
@@ -506,6 +546,8 @@ def execute_ydl(
             if p.suffix == ".part" or p.suffix == ".ytd":
                 p.unlink(missing_ok=True)
         raise
+    finally:
+        monitor_done.set()
     return produced
 
 

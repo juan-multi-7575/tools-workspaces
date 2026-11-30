@@ -152,6 +152,7 @@ export default function WorkspaceDetailPage() {
 
   const [pendingDelete, setPendingDelete] = useState<{
     type: 'run' | 'media'
+    runId?: string
     id: string
     name: string
   } | null>(null)
@@ -173,9 +174,11 @@ export default function WorkspaceDetailPage() {
     })
   }
 
-  const removeMediaItem = (filename: string) => {
+  const removeMediaItem = (filename: string, runId?: string) => {
+    if (!runId) return
     setPendingDelete({
       type: 'media',
+      runId,
       id: filename,
       name: filename,
     })
@@ -192,7 +195,8 @@ export default function WorkspaceDetailPage() {
       setSelectedRun((prev) => (prev === targetId ? null : prev))
       refreshRuns()
     } else if (type === 'media') {
-      await api.deleteWorkspaceMedia(id, targetId)
+      if (!pendingDelete.runId) return
+      await api.deleteArtifact(id, pendingDelete.runId, targetId)
       if(generation!==workspaceGeneration.current)return
       refreshRuns()
       setMediaRefreshKey((k) => k + 1)
@@ -406,7 +410,7 @@ export default function WorkspaceDetailPage() {
           }
           onInspectRun={(runId) => setInspectRunId(runId)}
           onRemoveRun={(runId) => removeRun(runId)}
-          onRemoveMediaItem={(filename) => removeMediaItem(filename)}
+          onRemoveMediaItem={(filename, runId) => removeMediaItem(filename, runId)}
         />
       </div>
 

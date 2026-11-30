@@ -1,8 +1,31 @@
 import asyncio
 import time
+import threading
 import uuid
 from dataclasses import dataclass, field
+from collections import deque
 from typing import Any
+
+
+class ProgressHistory(asyncio.Queue):
+    """Bounded replay history; subscribers never consume each other's events."""
+    def __init__(self):
+        super().__init__()
+        self.events = deque(maxlen=50)
+        self.sequence = 0
+        self.lock = threading.Lock()
+        self.latest: dict[str, Any] = {}
+
+    def put_nowait(self, item):
+        with self.lock:
+            self.sequence += 1
+            self.events.append((self.sequence, item))
+            if item.get("status") not in ("completed", "failed", "cancelled"):
+                self.latest = item
+
+    def snapshot(self):
+        with self.lock:
+            return list(self.events)
 
 
 @dataclass
@@ -13,7 +36,7 @@ class DownloadTask:
     progress: dict[str, Any] = field(default_factory=dict)
     error: str | None = None
     cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
-    progress_queue: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(maxsize=50))
+    progress_queue: asyncio.Queue = field(default_factory=ProgressHistory)
     result: dict[str, Any] | None = None
     created_at: float = field(default_factory=time.time)
     started_at: float | None = None
@@ -43,7 +66,7 @@ class DownloadManager:
             {
                 "id": t.id,
                 "status": t.status,
-                "progress": t.progress,
+                "progress": t.progress_queue.latest,
                 "error": t.error,
                 "params": {
                     "url": t.params.get("url", ""),
@@ -107,7 +130,7 @@ class DownloadManager:
         task.started_at = time.time()
         tool = DownloaderTool()
         if task.progress_queue is None:
-            task.progress_queue = asyncio.Queue(maxsize=50)
+            task.progress_queue = ProgressHistory()
         params = {k: v for k, v in task.params.items() if k != "outdir"}
         ctx = ToolRunContext(
             kind="standalone",

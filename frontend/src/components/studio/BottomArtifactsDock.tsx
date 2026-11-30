@@ -64,9 +64,10 @@ export default function BottomArtifactsDock({
     return () => controller.abort()
   }, [refresh, refreshKey])
 
-  const handleDeleteMedia = async (filename: string) => {
+  const handleDeleteMedia = async (filename: string, runId: string | undefined) => {
+    if (!runId) return
     if (confirm(`Delete media item "${filename}"?`)) {
-      await api.deleteWorkspaceMedia(workspaceId, filename)
+      await api.deleteArtifact(workspaceId, runId, filename)
       refresh()
     }
   }
@@ -264,7 +265,7 @@ export default function BottomArtifactsDock({
                         <Download className="size-2.5" />
                       </a>
                       <button
-                        onClick={() => handleDeleteMedia(file.name)}
+                        onClick={() => handleDeleteMedia(file.name, file.run_id)}
                         className="p-1 rounded-lg border border-brand-sage/60 hover:bg-accent-contrast/10 text-brand-caramel-text hover:text-accent-contrast"
                         title="Delete"
                       >

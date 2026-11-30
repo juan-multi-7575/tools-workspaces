@@ -86,7 +86,7 @@ export default function UnifiedMediaRunsHub({
   onPreviewArtifact: (name: string, size: number, previewUrl: string, downloadUrl: string) => void
   onInspectRun: (runId: string) => void
   onRemoveRun: (runId: string) => void
-  onRemoveMediaItem: (filename: string) => void
+  onRemoveMediaItem: (filename: string, runId?: string) => void
 }) {
   const [mediaData, setMediaData] = useState<WorkspaceMediaResponse | null>(null)
   const [loadingMedia, setLoadingMedia] = useState(false)
@@ -443,7 +443,7 @@ export default function UnifiedMediaRunsHub({
                         <a href={api.downloadPipelineRunUrl(workspaceId, latestRun.pipeline_run_id)} className="inline-flex items-center gap-1.5 rounded-xl border border-brand-caramel bg-brand-cream-dark px-3.5 py-2 text-xs font-bold text-brand-espresso hover:bg-brand-sage/40 shadow-2xs"><Package className="size-3.5 text-brand-caramel" /> Download Full Output (ZIP)</a>
                       )}
                       <span className="text-xs text-brand-caramel-text self-center ml-1">User-decided: only when you click, zipped via browser</span>
-                      <button onClick={() => onRemoveMediaItem(activeMediaPackage.video!.name)} className="ml-auto inline-flex items-center gap-1 rounded-xl border border-accent-contrast/40 bg-surface-white px-3 py-2 text-xs font-bold text-accent-contrast hover:bg-accent-contrast hover:text-surface-white"><Trash2 className="size-3.5" /> Delete</button>
+                      <button onClick={() => onRemoveMediaItem(activeMediaPackage.video!.name, activeMediaPackage.video!.run_id)} className="ml-auto inline-flex items-center gap-1 rounded-xl border border-accent-contrast/40 bg-surface-white px-3 py-2 text-xs font-bold text-accent-contrast hover:bg-accent-contrast hover:text-surface-white"><Trash2 className="size-3.5" /> Delete</button>
                     </div>
                   </div>
                 </div>
@@ -696,7 +696,7 @@ export default function UnifiedMediaRunsHub({
                       </button>
                       <button onClick={() => onPreviewArtifact(file.name, file.size, file.preview_url, file.download_url)} className="p-1.5 rounded-lg border border-brand-sage hover:bg-brand-cream-dark" title="Preview" aria-label="Preview file"><Eye className="size-3" /></button>
                       <a href={file.download_url} download={file.name} className="p-1.5 rounded-lg bg-brand-caramel text-brand-cream-light hover:bg-brand-caramel-hover" title="Download" aria-label="Download file"><Download className="size-3" /></a>
-                      <button onClick={() => onRemoveMediaItem(file.name)} className="p-1.5 rounded-lg border border-accent-contrast/30 text-accent-contrast hover:bg-accent-contrast hover:text-surface-white" title="Delete" aria-label="Delete file"><Trash2 className="size-3" /></button>
+                      <button onClick={() => onRemoveMediaItem(file.name, file.run_id)} className="p-1.5 rounded-lg border border-accent-contrast/30 text-accent-contrast hover:bg-accent-contrast hover:text-surface-white" title="Delete" aria-label="Delete file"><Trash2 className="size-3" /></button>
                     </div>
                   </div>
                 ))}
