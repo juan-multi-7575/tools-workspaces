@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { ArrowDownToLine, ArrowLeft, ArrowRight, RefreshCw, X } from 'lucide-react'
 import { api, errorMessage, resolveUrl, type DownloadTask, type ToolManifest } from '../../lib/api'
 import { depDisplayBytes } from '../../lib/depsApi'
+import { activityStreamCoordinator, useDownloadProgress } from '../../lib/activityStore'
 import { useToolExecute } from '../../hooks/useToolExecute'
 import { useToolDeps } from '../../hooks/useToolDeps'
 import DependencyGate from '../../components/deps/DependencyGate'
@@ -24,9 +25,10 @@ export const DOWNLOADER_HELPERS = [
 type ProbeResult = Awaited<ReturnType<typeof api.getVideoInfo>>
 type WorkspaceEntry = { url?: string; probe?: ProbeResult }
 type FlowStep = 'source' | 'review' | 'output'
-type FlowEvent = 'probe-succeeded' | 'continue' | 'edit-url' | 'back-to-review'
+type FlowEvent = 'probe-succeeded' | 'continue' | 'edit-url' | 'back-to-review' | 'continue-unverified'
 
 export function nextDownloaderFlowStep(step: FlowStep, event: FlowEvent): FlowStep {
+  if (event === 'continue-unverified' && step === 'source') return 'output'
   if (event === 'probe-succeeded' && step === 'source') return 'review'
   if (event === 'continue' && step === 'review') return 'output'
   if (event === 'back-to-review' && step === 'output') return 'review'
@@ -76,7 +78,7 @@ export function paramsAfterEnqueue(schema: Record<string, unknown>) {
 }
 
 export function paramsAfterAcceptedSource(params: Record<string, unknown>) {
-  const { url: _url, ...options } = params
+  const { url: _url, format_id: _formatId, ...options } = params
   return options
 }
 
@@ -243,17 +245,18 @@ export function DownloaderUrlProbe({ value, onChange, onProbe, probing = false, 
   </div>
 }
 
-export function DownloaderSourceStage({ url, onUrlChange, onProbe, probing, probeError, onReturnToReview }: {
+export function DownloaderSourceStage({ url, onUrlChange, onProbe, probing, probeError, onReturnToReview, onContinueUnverified }: {
   url: string
   onUrlChange: (url: string) => void
   onProbe: () => void
   probing: boolean
   probeError: string | null
   onReturnToReview?: () => void
+  onContinueUnverified?: () => void
 }) {
   return <section className="dl-stage-screen dl-source-screen" aria-labelledby="dl-stage-title">
     <header className="dl-page-heading"><p className="dl-kicker">NEW DOWNLOAD <i>·</i> INSPECT</p><h1 id="dl-stage-title">Inspect media</h1><p>Start with one link. Review what it points to before choosing the file.</p></header>
-    <div className="dl-source-intake"><DownloaderUrlProbe value={url} onChange={onUrlChange} onProbe={onProbe} probing={probing} error={probeError} result={null}/>{onReturnToReview && <button className="dl-text-button dl-return-item" onClick={onReturnToReview}><ArrowLeft size={13}/> Back to inspected item</button>}</div>
+    <div className="dl-source-intake"><DownloaderUrlProbe value={url} onChange={onUrlChange} onProbe={onProbe} probing={probing} error={probeError} result={null}/>{probeError && onContinueUnverified && <button className="dl-text-button" onClick={onContinueUnverified}>Continue without inspection</button>}{onReturnToReview && <button className="dl-text-button dl-return-item" onClick={onReturnToReview}><ArrowLeft size={13}/> Back to inspected item</button>}</div>
   </section>
 }
 
@@ -276,8 +279,9 @@ export function DownloaderReviewStage({ url, probe, onEditUrl, onContinue }: {
   </section>
 }
 
-export function DownloaderOutputStage({ url, schema, commonSchema, params, onParamsChange, onBackToReview, onEditUrl, onEnqueue, enqueuePending, advancedSearch, onAdvancedSearch }: {
+export function DownloaderOutputStage({ url, probe, schema, commonSchema, params, onParamsChange, onBackToReview, onEditUrl, onEnqueue, enqueuePending, advancedSearch, onAdvancedSearch }: {
   url: string
+  probe?: ProbeResult | null
   schema: Record<string, unknown>
   commonSchema: Record<string, unknown>
   params: Record<string, unknown>
@@ -297,6 +301,7 @@ export function DownloaderOutputStage({ url, schema, commonSchema, params, onPar
   const modeNames: Record<string, string> = { video_audio: 'Video + audio', audio_only: 'Audio only', video_only: 'Video only' }
   return <section className="dl-stage-screen dl-output-screen" aria-labelledby="dl-stage-title">
     <header className="dl-page-heading"><p className="dl-kicker">NEW DOWNLOAD <i>·</i> CHOOSE OUTPUT</p><h1 id="dl-stage-title">Choose the file you need.</h1><p>Pick an outcome, then adjust the few settings that shape it.</p></header>
+    {!probe && <p role="status">This URL has not been inspected. The download may fail or produce unexpected results.</p>}
     <div className="dl-output-context"><span title={url}>{url}</span><div><button className="dl-text-button" onClick={onBackToReview}><ArrowLeft size={13}/> Back to item</button><button className="dl-text-button" onClick={onEditUrl}>Edit URL</button></div></div>
     <section className="dl-intent-control" data-param-key="download_mode" aria-labelledby="dl-intent-title">
       <div><h2 id="dl-intent-title">What should the saved file contain?</h2><p>{modeField.description}</p></div>
@@ -305,6 +310,7 @@ export function DownloaderOutputStage({ url, schema, commonSchema, params, onPar
         return <button type="button" key={option} role="radio" aria-checked={selectedMode === option} className={selectedMode === option ? 'is-selected' : ''} onClick={() => onParamsChange(paramsAfterOutputMode(params, option))}><span>{modeNames[option] ?? option}</span><small>{option === 'audio_only' ? 'An audio track' : option === 'video_only' ? 'A silent video' : 'Picture and sound'}</small></button>
       })}</div>
     </section>
+    {Boolean(probe?.formats?.length) && <section className="dl-common-options"><label htmlFor="dl-exact-format">Exact source format (optional)</label><select id="dl-exact-format" value={String(params.format_id ?? '')} onChange={(event) => onParamsChange({ format_id: event.target.value })}><option value="">Use quality preset</option>{probe?.formats?.map((format) => <option key={format.format_id} value={format.format_id}>{[format.format_id, format.ext, format.resolution, format.vcodec, format.acodec].filter(Boolean).join(' · ')}</option>)}</select><small>An individual source format may not contain both video and audio.</small></section>}
     <section className="dl-common-options"><header><div><p className="dl-kicker">FILE OPTIONS</p><h2>{selectedMode === 'audio_only' ? 'Audio format and quality' : 'Quality and container'}</h2></div><span>Optional</span></header><DownloaderParameterControls schema={commonSchema} value={params} onChange={onParamsChange}/></section>
     <details className="dl-advanced"><summary><span>Advanced settings</span><small>{Object.keys(advancedSchema).length} controls</small></summary>
       <div className="dl-advanced__body"><label className="dl-advanced-search"><span>Find a setting</span><input type="search" value={advancedSearch} onChange={(event) => onAdvancedSearch(event.target.value)} placeholder="Search names and descriptions"/></label>
@@ -328,8 +334,9 @@ export function taskIsStale(task: DownloadTask, value: Record<string, unknown>, 
   })
 }
 
-export function DownloaderTaskRow({ task, onCancel, onRemove, stale = false }: { task: DownloadTask; onCancel: () => void; onRemove: () => void; stale?: boolean }) {
-  const live = task.progress ?? {}
+export function DownloaderTaskRow({ task, onCancel, onRemove, onRetry, stale = false }: { task: DownloadTask; onCancel: () => void; onRemove: () => void; onRetry?: () => void; stale?: boolean }) {
+  const progress = useDownloadProgress(task.id)
+  const live = progress?.raw ?? task.progress ?? {}
   const percent = typeof live.percent === 'number' && Number.isFinite(live.percent) ? live.percent : null
   const got = byteText(live.downloaded_bytes)
   const total = byteText(live.total_bytes)
@@ -337,10 +344,11 @@ export function DownloaderTaskRow({ task, onCancel, onRemove, stale = false }: {
   const name = task.result?.artifacts?.[0]?.name ?? task.params?.url ?? task.id
   return <article className="dl-row">
     <div className="dl-row__top"><div className="dl-row__name" title={name}>{name}</div><span className={`dl-status dl-status--${task.status}`}>{task.status}</span>{stale && <span className="dl-stale">Settings changed</span>}
-      <div className="dl-row__actions">{(task.status === 'queued' || task.status === 'running') && <button onClick={onCancel} aria-label={`Cancel ${name}`}><X size={15}/></button>}{!['queued', 'running'].includes(task.status) && <button onClick={onRemove} aria-label={`Remove ${name}`}><X size={15}/></button>}</div>
+      <div className="dl-row__actions">{onRetry && task.retryable !== false && ['failed', 'cancelled', 'interrupted'].includes(task.status) && <button onClick={onRetry} aria-label={`Retry ${name}`}>Retry</button>}{(task.status === 'queued' || task.status === 'running') && <button onClick={onCancel} aria-label={`Cancel ${name}`}><X size={15}/></button>}{!['queued', 'running'].includes(task.status) && <button onClick={onRemove} aria-label={`Remove ${name}`}><X size={15}/></button>}</div>
     </div>
     {stale && <p className="dl-stale-note">Current output settings differ from this completed item. Its artifact remains available.</p>}
     {task.error && <p className="dl-error" role="alert">{task.error}</p>}
+    {task.retryable === false && ['failed', 'cancelled', 'interrupted'].includes(task.status) && <p>To try again, enter the URL and settings in a new download.</p>}
     {showProgressTrack && <div className="dl-progress" role="progressbar" aria-label="Download progress" aria-valuenow={percent ?? undefined} aria-valuemin={percent === null ? undefined : 0} aria-valuemax={percent === null ? undefined : 100} data-indeterminate={percent === null ? 'true' : undefined}>{percent !== null ? <span style={{ width: `${Math.max(0, Math.min(100, percent))}%` }}/> : <span className="dl-progress__indeterminate"/>}</div>}
     <div className="dl-row__meta"><span>{percent !== null ? `${percent}%` : got || total ? `${got ?? '—'} / ${total ?? '—'}` : 'No byte progress reported'}</span>{percent !== null && (got || total) && <span>{got ?? '—'} / {total ?? '—'}</span>}{typeof live.speed === 'string' && <span>{live.speed}</span>}{typeof live.eta === 'string' && <span>ETA {live.eta}</span>}
       {task.result?.artifacts?.map((artifact) => <a key={artifact.path} href={resolveUrl(`/api/artifacts/content?path=${encodeURIComponent(artifact.path)}`)} download={artifact.name}>{artifact.name} <ArrowDownToLine size={12}/></a>)}
@@ -386,12 +394,11 @@ export default function DownloaderSite({ siteState }: { siteState: 'hero' | 'wor
   const [settings, setSettings] = useState<{ max_concurrent: number } | null>(null)
   const [settingDraft, setSettingDraft] = useState('')
   const [settingsMessage, setSettingsMessage] = useState<string | null>(null)
-  const streams = useRef(new Map<string, EventSource>())
   const schema = manifest?.parameters_schema ?? {}
   const queueActive = useMemo(() => queue.some((task) => task.status === 'queued' || task.status === 'running'), [queue])
   const activeTasks = queue.filter((task) => task.status === 'queued' || task.status === 'running')
   const readyTasks = queue.filter((task) => task.status === 'completed')
-  const attentionTasks = queue.filter((task) => task.status === 'failed' || task.status === 'cancelled')
+  const attentionTasks = queue.filter((task) => task.status === 'failed' || task.status === 'cancelled' || task.status === 'interrupted')
   const moveFlow = (event: FlowEvent) => setFlowStep((current) => nextDownloaderFlowStep(current, event))
 
   useEffect(() => { if (manifest) setParams((old) => ({ ...defaults(manifest.parameters_schema ?? {}), ...old })) }, [manifest])
@@ -403,32 +410,16 @@ export default function DownloaderSite({ siteState }: { siteState: 'hero' | 'wor
   const refresh = useCallback(async () => {
     try {
       const result = await api.listDownloads()
-      for (const task of result.downloads) if (['completed', 'failed', 'cancelled'].includes(task.status)) {
-        streams.current.get(task.id)?.close(); streams.current.delete(task.id)
-      }
-      setQueue(result.downloads); setQueueError(null)
+      activityStreamCoordinator.setTasks(result.downloads)
+      setQueueError(null)
     } catch (cause) { setQueueError(errorMessage(cause)) }
   }, [])
   useEffect(() => {
-    const activeStreams = streams.current
+    const unsubscribe = activityStreamCoordinator.subscribeTasks(setQueue)
     void refresh()
     api.getDownloadSettings().then((value) => { setSettings(value); setSettingDraft(String(value.max_concurrent)) }).catch((cause) => setSettingsMessage(errorMessage(cause)))
-    return () => { for (const stream of activeStreams.values()) stream.close(); activeStreams.clear() }
+    return unsubscribe
   }, [refresh])
-  useEffect(() => {
-    for (const task of queue) {
-      if (!['queued', 'running'].includes(task.status) || streams.current.has(task.id)) continue
-      const stream = new EventSource(api.downloadStreamUrl(task.id)); streams.current.set(task.id, stream)
-      stream.onmessage = (event) => {
-        try {
-          const update = JSON.parse(event.data) as Record<string, unknown>
-          setQueue((items) => items.map((current) => current.id === task.id ? { ...current, status: typeof update.status === 'string' ? update.status : current.status, progress: update } : current))
-          if (['completed', 'failed', 'cancelled'].includes(String(update.status))) { stream.close(); streams.current.delete(task.id); void refresh() }
-        } catch { /* The next queue list is authoritative if a frame is malformed. */ }
-      }
-      stream.onerror = () => { stream.close(); streams.current.delete(task.id); void refresh() }
-    }
-  }, [queue, refresh])
   useEffect(() => { if (!queueActive) return; const timer = window.setInterval(() => void refresh(), 4000); return () => window.clearInterval(timer) }, [queueActive, refresh])
 
   const changeParams = (next: Record<string, unknown>) => {
@@ -438,7 +429,7 @@ export default function DownloaderSite({ siteState }: { siteState: 'hero' | 'wor
   const changeUrl = (url: string) => {
     draftRevision.current += 1
     probeSequence.current += 1
-    setParams((old) => ({ ...old, url })); setProbe(null); setProbeError(null); setProbing(false); moveFlow('edit-url')
+    setParams((old) => ({ ...old, url, format_id: '' })); setProbe(null); setProbeError(null); setProbing(false); moveFlow('edit-url')
   }
   const probeUrl = async () => {
     const url = String(params.url ?? '').trim()
@@ -483,6 +474,7 @@ export default function DownloaderSite({ siteState }: { siteState: 'hero' | 'wor
   }
   const cancel = async (id: string) => { try { await api.cancelDownload(id); await refresh() } catch (cause) { setQueueError(errorMessage(cause)) } }
   const remove = async (id: string) => { try { await api.removeDownload(id); const nextSnapshots = deleteSubmittedParams(window.sessionStorage, submittedParamsByTaskRef.current, id); submittedParamsByTaskRef.current = nextSnapshots; setSubmittedParamsByTask(nextSnapshots); await refresh() } catch (cause) { setQueueError(errorMessage(cause)) } }
+  const retry = async (id: string) => { try { await api.retryDownload(id); await refresh() } catch (cause) { setQueueError(errorMessage(cause)) } }
   const startNewDraft = () => { resetDraft(); setView('new') }
   const saveSettings = async () => {
     try { const value = await api.updateDownloadSettings(Number(settingDraft)); setSettings(value); setSettingsMessage(`Maximum concurrent downloads: ${value.max_concurrent}`) }
@@ -500,7 +492,7 @@ export default function DownloaderSite({ siteState }: { siteState: 'hero' | 'wor
       ? ['format_preset', 'merge_output_format']
       : ['format_preset', 'merge_output_format']
   const commonSchema = Object.fromEntries(commonKeys.filter((key) => key in schema).map((key) => [key, schema[key]]))
-  const renderRows = (tasks: DownloadTask[]) => tasks.map((task) => <DownloaderTaskRow key={task.id} task={task} stale={taskIsStale(task, params, schema, submittedParamsByTask[task.id])} onCancel={() => void cancel(task.id)} onRemove={() => void remove(task.id)}/> )
+  const renderRows = (tasks: DownloadTask[]) => tasks.map((task) => <DownloaderTaskRow key={task.id} task={task} stale={taskIsStale(task, params, schema, submittedParamsByTask[task.id])} onCancel={() => void cancel(task.id)} onRemove={() => void remove(task.id)} onRetry={() => void retry(task.id)}/> )
   const queueSection = (label: string, note: string, tasks: DownloadTask[], empty: string) => <section className="dl-download-group" key={label}>
     <header><h2>{label}</h2><span>{String(tasks.length).padStart(2, '0')}</span></header>
     {tasks.length ? renderRows(tasks) : <p className="dl-download-group__empty">{empty}</p>}
@@ -518,9 +510,9 @@ export default function DownloaderSite({ siteState }: { siteState: 'hero' | 'wor
       {view === 'new' && <section className="dl-new-view" aria-labelledby="dl-new-title">
         {flowStep === 'review' && probe
           ? <DownloaderReviewStage url={String(params.url ?? '')} probe={probe} onEditUrl={editSource} onContinue={() => moveFlow('continue')}/>
-          : flowStep === 'output' && probe
-            ? <DownloaderOutputStage url={String(params.url ?? '')} schema={schema} commonSchema={commonSchema} params={params} onParamsChange={changeParams} onBackToReview={() => moveFlow('back-to-review')} onEditUrl={editSource} onEnqueue={() => void enqueue()} enqueuePending={enqueuePending} advancedSearch={advancedSearch} onAdvancedSearch={setAdvancedSearch}/>
-            : <DownloaderSourceStage url={String(params.url ?? '')} onUrlChange={changeUrl} onProbe={() => void probeUrl()} probing={probing} probeError={probeError} onReturnToReview={probe ? () => moveFlow('probe-succeeded') : undefined}/>
+          : flowStep === 'output'
+            ? <DownloaderOutputStage url={String(params.url ?? '')} probe={probe} schema={schema} commonSchema={commonSchema} params={params} onParamsChange={changeParams} onBackToReview={() => probe ? moveFlow('back-to-review') : moveFlow('edit-url')} onEditUrl={editSource} onEnqueue={() => void enqueue()} enqueuePending={enqueuePending} advancedSearch={advancedSearch} onAdvancedSearch={setAdvancedSearch}/>
+            : <DownloaderSourceStage url={String(params.url ?? '')} onUrlChange={changeUrl} onProbe={() => void probeUrl()} probing={probing} probeError={probeError} onReturnToReview={probe ? () => moveFlow('probe-succeeded') : undefined} onContinueUnverified={() => moveFlow('continue-unverified')}/>
         }
       </section>}
       {view === 'downloads' && <section className="dl-downloads-view" aria-labelledby="dl-downloads-title">
@@ -528,7 +520,7 @@ export default function DownloaderSite({ siteState }: { siteState: 'hero' | 'wor
         <div className="dl-download-groups">
           {queueSection('In progress', 'Queued and running items', activeTasks, 'No downloads are running.')}
           {queueSection('Ready', 'Completed files', readyTasks, 'Finished files will appear here.')}
-          {queueSection('Needs attention', 'Failed or cancelled items', attentionTasks, 'Nothing needs attention.')}
+          {queueSection('Needs attention', 'Failed, cancelled or interrupted items', attentionTasks, 'Nothing needs attention.')}
         </div>
         <details className="dl-settings dl-settings--downloads"><summary>Queue settings <span>{settings ? `Active limit ${settings.max_concurrent}` : 'Loading setting'}</span></summary><div className="dl-settings__body"><label htmlFor="dl-concurrency">Maximum simultaneous downloads</label><div><input id="dl-concurrency" aria-label="Maximum concurrent downloads" type="number" min="1" value={settingDraft} onChange={(event) => setSettingDraft(event.target.value)}/><button onClick={() => void saveSettings()} disabled={!settingDraft || Number(settingDraft) < 1}>Save limit</button></div>{settingsMessage && <small role="status">{settingsMessage}</small>}</div></details>
       </section>}

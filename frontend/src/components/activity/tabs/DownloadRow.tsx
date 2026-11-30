@@ -26,6 +26,7 @@ export const DownloadRow = memo(function DownloadRow({
   const percent = liveProgress?.percent ?? (t.status === 'completed' ? 100 : 0)
   const speed = liveProgress?.speed
   const eta = liveProgress?.eta
+  const artifact = t.result?.artifacts?.[0]
   const isLive = t.status === 'running' || t.status === 'queued'
 
   return (
@@ -105,17 +106,13 @@ export const DownloadRow = memo(function DownloadRow({
       )}
 
       {/* Completed Download Quick Actions */}
-      {t.status === 'completed' && (
+      {t.status === 'completed' && artifact && (
         <div className="border-t border-brand-sage/40 pt-2 flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
             {onPlayMedia && (
               <button
                 onClick={() =>
-                  onPlayMedia({
-                    name: `Task-${t.id}.mp4`,
-                    path: `downloads/downloader/`,
-                    kind: 'media',
-                  })
+                  onPlayMedia(artifact)
                 }
                 className="inline-flex items-center gap-1 rounded bg-brand-caramel px-2 py-0.5 text-xs font-semibold text-brand-cream-light hover:bg-brand-caramel-hover transition-all"
               >
@@ -125,10 +122,10 @@ export const DownloadRow = memo(function DownloadRow({
             )}
             <button
               type="button"
-              onClick={() => onCopyPath(`downloads/downloader/`)}
+              onClick={() => onCopyPath(artifact.path)}
               className="inline-flex items-center gap-1 rounded border border-brand-sage bg-brand-cream-dark px-2 py-0.5 text-xs font-semibold text-brand-espresso hover:bg-brand-sage/40 transition-all"
             >
-              {copiedPath === `downloads/downloader/` ? (
+              {copiedPath === artifact.path ? (
                 <>
                   <Check className="size-2.5 text-emerald-700" />
                   <span>Copied</span>

@@ -139,6 +139,7 @@ test('starting a new draft uses defaults while accepted-source clearing retains 
   assert.deepEqual(paramsAfterAcceptedSource({ url: 'https://example.com/one', format_preset: '720p', raw_args: '--no-mtime' }), {
     format_preset: '720p', raw_args: '--no-mtime',
   })
+  assert.deepEqual(paramsAfterAcceptedSource({ url: 'https://example.com/one', format_id: '137', format_preset: '720p' }), { format_preset: '720p' })
   assert.match(SITE_SOURCE, /setParams\(paramsAfterEnqueue\(schema\)\)/)
   assert.match(SITE_SOURCE, /enqueueGuard\.current/)
   assert.match(SITE_SOURCE, /enqueuePending/)
@@ -274,4 +275,20 @@ test('missing persisted task parameters do not falsely mark completed artifacts 
   assert.equal(taskIsStale(taskWithOutput, paramsAfterAcceptedSource(submitted), MANIFEST.parameters_schema, submitted), false,
     'clearing the source after enqueue leaves output settings as the non-stale baseline')
   assert.match(SITE_SOURCE, /submittedParamsByTask\[task\.id\]/)
+})
+
+test('inspection presents exact source formats and unverified fallback is explicit', () => {
+  const stage = renderToStaticMarkup(<flowModule.DownloaderOutputStage
+    url="https://example.com/video" probe={{ formats: [{ format_id: '137', ext: 'mp4', vcodec: 'avc', acodec: 'none' }] }}
+    schema={MANIFEST.parameters_schema} commonSchema={{}} params={{}} onParamsChange={() => {}}
+    onBackToReview={() => {}} onEditUrl={() => {}} onEnqueue={() => {}} enqueuePending={false}
+    advancedSearch="" onAdvancedSearch={() => {}} />)
+  assert.match(stage, /Exact source format/)
+  assert.match(stage, /137/)
+  const unverified = renderToStaticMarkup(<flowModule.DownloaderOutputStage
+    url="https://example.com/video" schema={{}} commonSchema={{}} params={{}} onParamsChange={() => {}}
+    onBackToReview={() => {}} onEditUrl={() => {}} onEnqueue={() => {}} enqueuePending={false}
+    advancedSearch="" onAdvancedSearch={() => {}} />)
+  assert.match(unverified, /has not been inspected/)
+  assert.equal(flowModule.nextDownloaderFlowStep('source', 'continue-unverified'), 'output')
 })

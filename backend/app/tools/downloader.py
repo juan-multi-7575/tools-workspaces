@@ -4,6 +4,9 @@ import re
 import signal
 import subprocess
 import time
+import uuid
+import json
+import mimetypes
 from collections import deque
 from pathlib import Path
 from typing import Any
@@ -159,6 +162,9 @@ def build_ydl_opts(params: dict, outtmpl: str) -> dict:
         else:
             opts["format"] = FORMAT_PRESETS["best"]
 
+    if params.get("format_id"):
+        opts["format"] = str(params["format_id"])
+
     if params.get("keep_video"):
         opts["keep_video"] = True
 
@@ -230,7 +236,8 @@ def build_ydl_opts(params: dict, outtmpl: str) -> dict:
         opts["force_overwrites"] = True
 
     if params.get("output_template"):
-        opts["outtmpl"] = params["output_template"]
+        # The template is resolved against the private job directory by execute_ydl.
+        opts["outtmpl"] = str(Path(outtmpl).parent / params["output_template"])
 
     # Global and per-download anti-403 settings
     ytdlp_settings = {}
@@ -278,6 +285,7 @@ def resolve_media_url(url: str, timeout: float = 30.0) -> dict[str, Any]:
         return {"ok": False, "error": "URL must start with http:// or https://."}
     cmd = [
         "yt-dlp",
+        "--ignore-config",
         "--dump-single-json",
         "--no-download",
         "--skip-download",
@@ -285,7 +293,7 @@ def resolve_media_url(url: str, timeout: float = 30.0) -> dict[str, Any]:
         "--no-warnings",
         "--socket-timeout",
         "10",
-        (url or '').strip(),
+        "--", (url or '').strip(),
     ]
     try:
         proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=timeout, env=_ytdlp_env())
@@ -300,6 +308,7 @@ def resolve_media_url(url: str, timeout: float = 30.0) -> dict[str, Any]:
     if proc.returncode != 0:
         err = (proc.stderr or '').strip().splitlines()
         msg = err[-1].strip() if err else f"yt-dlp exited with code {proc.returncode}."
+        msg = msg.replace(url, "[URL redacted]")
         # Trim the common "ERROR: " prefix for display
         if msg.startswith("ERROR: "):
             msg = msg[len("ERROR: "):]
@@ -320,6 +329,10 @@ def resolve_media_url(url: str, timeout: float = 30.0) -> dict[str, Any]:
         "extractor": info.get("extractor"),
         "thumbnail": thumb,
         "is_live": bool(info.get("is_live")),
+        "formats": [{key: f.get(key) for key in ("format_id", "ext", "resolution", "height", "vcodec", "acodec", "filesize", "filesize_approx")}
+                    for f in (info.get("formats") or [])[:150] if isinstance(f, dict) and f.get("format_id")],
+        "subtitle_languages": sorted((info.get("subtitles") or {}).keys()),
+        "automatic_subtitle_languages": sorted((info.get("automatic_captions") or {}).keys()),
     }
 
 
@@ -417,9 +430,12 @@ def execute_ydl(
     outtmpl = str(outdir / "%(title)s.%(ext)s")
     ydl_opts = build_ydl_opts(params, outtmpl)
     cmd = _to_cli(ydl_opts)
+    cmd.insert(1, "--ignore-config")
     cmd += [
+        "--progress",
         "--progress-template",
         "download:[download] __YTDLP_PROGRESS__ %(progress._percent_str)s of %(progress.downloaded_bytes)s/%(progress.total_bytes)s at %(progress._speed_str)s ETA %(progress._eta_str)s",
+        "--print", "after_move:__ARENA_FILE__%(filepath)j",
     ]
     raw = params.get("raw_args")
     if raw:
@@ -427,15 +443,15 @@ def execute_ydl(
         if not ok:
             raise ValueError(err)
         cmd += split_raw_args(raw)
-    cmd += [url]
+    cmd += ["--", url]
     produced: list[Path] = []
     deadline = time.monotonic() + timeout if timeout else None
     error_lines: deque[str] = deque(maxlen=10)
 
     existing_files = {p.resolve(): p.stat().st_mtime for p in outdir.iterdir() if p.is_file()}
-    start_time = time.time()
 
     downloaded_targets: list[Path] = []
+    final_targets: list[Path] = []
 
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=_ytdlp_env(), start_new_session=os.name != "nt")
     # Monitor independently of stdout: a stalled child may never emit a line.
@@ -482,7 +498,14 @@ def execute_ydl(
                 _safe_put(progress_queue, msg, loop=loop)
             else:
                 clean = line.strip()
-                if clean:
+                if clean.startswith("__ARENA_FILE__"):
+                    try:
+                        candidate = Path(json.loads(clean[len("__ARENA_FILE__"):])).resolve()
+                        if candidate.is_relative_to(outdir.resolve()) and candidate.is_file():
+                            final_targets.append(candidate)
+                    except (ValueError, TypeError, OSError):
+                        pass
+                elif clean:
                     error_lines.append(clean)
                     if "has already been downloaded" in clean:
                         target_str = clean.split("[download]")[-1].split("has already been downloaded")[0].strip()
@@ -515,31 +538,19 @@ def execute_ydl(
             if err_msg:
                 raise RuntimeError(f"yt-dlp exited with code {proc.returncode}: {err_msg}")
             raise RuntimeError(f"yt-dlp exited with code {proc.returncode}")
-        produced = [
-            p for p in outdir.iterdir()
-            if p.is_file()
-            and p.suffix not in (".part", ".ytd")
-            and (p.resolve() not in existing_files or p.stat().st_mtime > existing_files[p.resolve()] or p.stat().st_mtime >= start_time - 1)
-        ]
-        if not produced and downloaded_targets:
-            seen = set()
-            valid_targets = []
-            for t in downloaded_targets:
-                if t.exists() and t.is_file() and t.resolve() not in seen and t.suffix not in (".part", ".ytd"):
-                    seen.add(t.resolve())
-                    valid_targets.append(t)
-            if valid_targets:
-                produced = valid_targets
-
-        if not produced:
-            candidates = [
-                p for p in outdir.iterdir()
-                if p.is_file() and p.suffix not in (".part", ".ytd") and p.stat().st_mtime >= start_time - 2
-            ]
-            if candidates:
-                produced = candidates
-            elif not existing_files:
-                produced = [p for p in outdir.iterdir() if p.is_file() and p.suffix not in (".part", ".ytd")]
+        # yt-dlp's after_move marker is authoritative. A private directory
+        # also permits a compatibility fallback for older/fake yt-dlp builds.
+        produced = list(dict.fromkeys(p for p in (final_targets or downloaded_targets)
+            if p.is_file() and p.resolve().is_relative_to(outdir.resolve())
+            and p.suffix not in (".part", ".ytd")))
+        # Sidecars such as subtitles and thumbnails have no after_move marker.
+        # The directory is private to this execution, so new files belong to it.
+        for p in outdir.rglob("*"):
+            if (p.is_file() and not p.is_symlink() and p.resolve().is_relative_to(outdir.resolve())
+                    and p.suffix not in (".part", ".ytd")
+                    and (p.resolve() not in existing_files or p.stat().st_mtime > existing_files[p.resolve()])
+                    and p not in produced):
+                produced.append(p)
         _safe_put(progress_queue, {"status": "completed", "percent": 100}, loop=loop)
     except Exception:
         for p in outdir.iterdir():
@@ -647,6 +658,11 @@ class DownloaderTool(Tool):
                     "av1": "AV1 Next-Gen Codec",
                 },
                 "default": "best",
+            },
+            "format_id": {
+                "type": "string",
+                "title": "Exact yt-dlp format selector",
+                "description": "Optional format ID or selector; overrides the quality preset.",
             },
             "audio_format": {
                 "type": "string",
@@ -771,7 +787,7 @@ class DownloaderTool(Tool):
                 "type": "string",
                 "title": "Custom Filename Template",
                 "placeholder": "%(title)s.%(ext)s",
-                "description": "yt-dlp output template (e.g. %(uploader)s/%(title)s.%(ext)s)",
+                "description": "Filename template inside the job directory (e.g. %(title)s.%(ext)s)",
             },
             "cookies_from_browser": {
                 "type": "string",
@@ -820,11 +836,26 @@ class DownloaderTool(Tool):
         if not url:
             return ToolResult(artifacts=[], status="failed", error="url is required")
         output_template = context.params.get("output_template")
-        if output_template and (".." in str(output_template) or Path(str(output_template)).is_absolute()):
-            return ToolResult(artifacts=[], status="failed", error="output_template must be a relative filename template")
-        dest = tool_downloads_dir("downloader") if context.kind == "standalone" else run_dir(
-            context.workspace_id or "tmp", context.run_id or "tmp"
-        )
+        if output_template and (not isinstance(output_template, str) or ".." in output_template
+                                or "/" in output_template or "\\" in output_template):
+            return ToolResult(artifacts=[], status="failed", error="output_template must be a filename without directories")
+        if context.kind == "standalone":
+            from app import paths
+            base = Path(context.destination).resolve() if context.destination else (paths.DOWNLOADS / "downloader").resolve()
+            if not base.is_relative_to(paths.DOWNLOADS.resolve()):
+                return ToolResult(artifacts=[], status="failed", error="destination must be inside downloads")
+            dest = base / f"job-{uuid.uuid4().hex}"
+            dest.mkdir(parents=True, exist_ok=False)
+        else:
+            from app import paths
+            workspace_id, run_id = context.workspace_id or "tmp", context.run_id or "tmp"
+            if any(Path(part).name != part or part in (".", "..") or "\\" in part for part in (workspace_id, run_id)):
+                return ToolResult(artifacts=[], status="failed", error="invalid workspace or run identifier")
+            base = (paths.WORKSPACES / workspace_id / "runs" / run_id / "artifacts").resolve()
+            if not base.is_relative_to(paths.WORKSPACES.resolve()):
+                return ToolResult(artifacts=[], status="failed", error="workspace destination is outside workspaces")
+            dest = base / f"job-{uuid.uuid4().hex}"
+            dest.mkdir(parents=True, exist_ok=False)
         try:
             loop = None
             try:
@@ -842,7 +873,12 @@ class DownloaderTool(Tool):
             return ToolResult(artifacts=[], status="failed", error=str(e))
         if not produced:
             return ToolResult(artifacts=[], status="failed", error="yt-dlp produced no files")
-        artifacts = [Artifact(path=str(p), kind=PortKind.any, name=p.name) for p in produced]
+        artifacts = []
+        for p in produced:
+            mime, _ = mimetypes.guess_type(str(p))
+            category = (mime or "").split("/", 1)[0]
+            kind = category if category in ("video", "audio", "image", "text") else ("document" if p.suffix.lower() in (".srt", ".vtt") else PortKind.any)
+            artifacts.append(Artifact(path=str(p), kind=kind, name=p.name, mime_type=mime))
         return ToolResult(artifacts=artifacts, status="completed")
 
 

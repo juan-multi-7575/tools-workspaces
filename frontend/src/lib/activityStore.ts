@@ -65,8 +65,10 @@ export class DownloadProgressStore {
   clear(id?: string) {
     if (id) {
       this.progressMap.delete(id)
+      this.pendingBatch.delete(id)
     } else {
       this.progressMap.clear()
+      this.pendingBatch.clear()
     }
   }
 }
@@ -167,7 +169,15 @@ export class ActivityStreamCoordinator {
   }
 
   setTasks(tasks: DownloadTask[]) {
-    this.tasks = tasks
+    const terminal = new Set(['completed', 'failed', 'cancelled', 'interrupted'])
+    const previous = new Map(this.tasks.map((task) => [task.id, task]))
+    const ids = new Set(tasks.map((task) => task.id))
+    for (const task of this.tasks) if (!ids.has(task.id)) downloadProgressStore.clear(task.id)
+    // A list request started before an SSE terminal frame must not resurrect a job.
+    this.tasks = tasks.map((task) => {
+      const old = previous.get(task.id)
+      return old && terminal.has(old.status) && !terminal.has(task.status) ? old : task
+    })
     this.syncStreams()
     this.notify()
   }
@@ -175,9 +185,7 @@ export class ActivityStreamCoordinator {
   async loadTasks() {
     try {
       const res = await api.listDownloads()
-      this.tasks = res.downloads || []
-      this.syncStreams()
-      this.notify()
+      this.setTasks(res.downloads || [])
     } catch {
       // Ignore network hiccup
     }
@@ -189,6 +197,10 @@ export class ActivityStreamCoordinator {
 
   syncStreams() {
     const liveTasks = this.tasks.filter((t) => t.status === 'queued' || t.status === 'running')
+    const liveIds = new Set(liveTasks.map((t) => t.id))
+    for (const [id, source] of Object.entries(this.sources)) {
+      if (!liveIds.has(id)) { source.close(); delete this.sources[id] }
+    }
     for (const t of liveTasks) {
       if (this.sources[t.id]) continue
       try {
@@ -211,13 +223,13 @@ export class ActivityStreamCoordinator {
 
             downloadProgressStore.setProgress(t.id, {
               percent,
-              speed: p?._speed_str,
-              eta: p?._eta_str,
+              speed: (p as { speed?: string })?.speed ?? p?._speed_str,
+              eta: (p as { eta?: string })?.eta ?? p?._eta_str,
               raw: msg.progress,
             })
 
             // Only update durable task list if status changed or finished
-            if (msg.status !== t.status || msg.status === 'completed' || msg.status === 'failed') {
+            if (msg.status !== this.tasks.find((task) => task.id === t.id)?.status || ['completed', 'failed', 'cancelled', 'interrupted'].includes(msg.status)) {
               this.tasks = this.tasks.map((task) =>
                 task.id === t.id
                   ? {
@@ -231,7 +243,7 @@ export class ActivityStreamCoordinator {
               )
               this.notify()
 
-              if (['completed', 'failed', 'cancelled'].includes(msg.status)) {
+              if (['completed', 'failed', 'cancelled', 'interrupted'].includes(msg.status)) {
                 es.close()
                 delete this.sources[t.id]
                 // Event-driven cache invalidation: refresh artifacts when download completes
@@ -244,10 +256,8 @@ export class ActivityStreamCoordinator {
           }
         }
 
-        es.onerror = () => {
-          es.close()
-          delete this.sources[t.id]
-        }
+        // EventSource reconnects automatically after transient network failures.
+        es.onerror = () => { /* retain the connection for native retry */ }
       } catch {
         /* ignore connection error */
       }

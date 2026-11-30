@@ -62,8 +62,8 @@ def detect_existing_artifacts(workspace_id: str, nodes: list[dict[str, Any]], pa
 
             art_dir = r_path / "artifacts"
             target_dir = art_dir if art_dir.exists() else r_path
-            for f in target_dir.iterdir():
-                if f.is_file() and f.name != "manifest.json" and not f.name.endswith((".part", ".ytd")):
+            for f in target_dir.rglob("*"):
+                if f.is_file() and f.resolve().is_relative_to(target_dir.resolve()) and f.name != "manifest.json" and not f.name.endswith((".part", ".ytd")):
                     # Verify file actually exists and has content (guards manual rm)
                     try:
                         if not f.exists() or f.stat().st_size == 0:
@@ -150,6 +150,9 @@ def detect_existing_artifacts(workspace_id: str, nodes: list[dict[str, Any]], pa
 
 def cache_key(tool_id: str, params: dict[str, Any]) -> str | None:
     """Content-address file inputs; old manifests without a key are never reused."""
+    # Remote media URLs are mutable and cannot be content-verified without fetching.
+    if tool_id == "media.download.yt-dlp":
+        return None
     input_keys = {"input_path", "file", "input_file", "video_path", "audio_path", "file_path", "path", "input_pdf"}
     fingerprints = {}
     has_input = bool(params.get("url") or params.get("link"))

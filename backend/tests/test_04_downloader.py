@@ -318,7 +318,7 @@ def test_downloader_tool_returns_informative_error_string(tmp_path):
     dl.subprocess.Popen = FakeErrorProc
     try:
         tool = DownloaderTool()
-        ctx = ToolRunContext(kind="standalone", destination=str(tmp_path), params={"url": "http://example.com/bad"})
+        ctx = ToolRunContext(kind="standalone", destination="", params={"url": "http://example.com/bad"})
         res = asyncio.run(tool.execute(ctx))
         assert res.status == "failed"
         assert "yt-dlp exited with code 1: ERROR: Unsupported URL" in res.error
@@ -350,7 +350,7 @@ def test_validate_raw_args_allows_anti_403_flags():
     assert ok, f"expected valid raw args, got: {err}"
 
 
-def test_downloader_info_endpoint():
+def test_downloader_info_endpoint(monkeypatch):
     from app.main import app
     from starlette.testclient import TestClient
 
@@ -359,6 +359,7 @@ def test_downloader_info_endpoint():
     res = client.get("/api/tools/downloader/info")
     assert res.status_code == 422 or res.status_code == 400
 
+    monkeypatch.setattr("app.tools.downloader.resolve_media_url", lambda url: {"ok": True, "title": "Example"})
     # Non-YouTube URL fallback
     res = client.get("/api/tools/downloader/info?url=https://example.com/video")
     assert res.status_code == 200

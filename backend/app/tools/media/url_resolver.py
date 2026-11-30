@@ -1,11 +1,12 @@
-from app.tools.base import Artifact, Tool, ToolManifest, ToolRunContext, ToolResult
+from urllib.parse import urlsplit
+from app.tools.base import Tool, ToolManifest, ToolRunContext, ToolResult
 
 
 class UrlResolverTool(Tool):
     manifest = ToolManifest(
         id="media.download.resolve",
         name="URL Resolver",
-        description="Validate a media URL and echo it as a portable artifact.",
+        description="Validate an HTTP media URL and return it as data (not a file artifact).",
         category="Media",
         tags=["media", "download", "url"],
         input_kinds=["any"],
@@ -17,5 +18,10 @@ class UrlResolverTool(Tool):
         url = (context.params or {}).get("url", "")
         if not url:
             return ToolResult(artifacts=[], status="failed", error="input file not found: url is required")
-        return ToolResult(artifacts=[Artifact(path=url, kind="any", name="url.txt")],
-                          status="completed", output_text=url)
+        try:
+            parts = urlsplit(url)
+            if parts.scheme not in ("http", "https") or not parts.hostname:
+                raise ValueError
+        except (ValueError, TypeError):
+            return ToolResult(status="failed", error="A valid HTTP or HTTPS URL is required")
+        return ToolResult(status="completed", data={"url": url}, output_text=url)

@@ -37,7 +37,25 @@ with the permissions of its user; only use it on a trusted machine.
 Artifacts exposed by the content API must be inside `uploads/`, `downloads/`,
 or `workspaces/`. Uploads have a 512 MiB request limit and unique directories.
 Cache reuse for new DAG runs uses a content fingerprint; old run records without
-one are recomputed.
+one are recomputed. Downloader URLs are never treated as immutable cache inputs.
+
+### Downloader jobs
+
+Download jobs use separate directories under `downloads/` (workspace runs use
+separate directories under the run). Filename templates cannot contain paths.
+The queue is saved atomically in `config/downloads.json`; queued and running
+jobs become **interrupted** after restart, not silently restarted. Retry starts a
+new job. To avoid persisting credentials or signed URLs, requests containing URL
+queries, authentication, or non-allowlisted options cannot be retried after a
+restart; enter the URL and settings again. A running job must stop before it can
+be removed. Downloads require yt-dlp and, for merging/conversion, FFmpeg.
+
+Inspection returns available single-item formats and subtitle languages when the
+extractor provides them. An exact format selects that individual stream, which
+may not contain both audio and video. If inspection fails, the downloader page
+allows an explicitly unverified attempt. Separate subtitle and thumbnail helper
+tools are not implemented; use the downloader's options instead. Playlist
+inspection and resumable partial downloads are not yet implemented.
 
 ## Verification
 

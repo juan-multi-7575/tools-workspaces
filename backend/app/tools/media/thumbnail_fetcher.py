@@ -1,4 +1,4 @@
-from app.tools.base import Artifact, Tool, ToolManifest, ToolRunContext, ToolResult
+from app.tools.base import Tool, ToolManifest, ToolRunContext, ToolResult
 
 
 class ThumbnailFetcherTool(Tool):
@@ -17,9 +17,4 @@ class ThumbnailFetcherTool(Tool):
     )
 
     async def execute(self, context: ToolRunContext) -> ToolResult:
-        params = context.params or {}
-        src = params.get("input_path") or params.get("url", "")
-        if not src:
-            return ToolResult(artifacts=[], status="failed", error="input file not found: input_path is required")
-        return ToolResult(artifacts=[Artifact(path=src, kind="image", name="thumbnail.jpg")],
-                          status="completed", output_text=src)
+        return ToolResult(status="failed", error="Thumbnail fetching is not implemented as a separate tool. Use the downloader options instead.")
