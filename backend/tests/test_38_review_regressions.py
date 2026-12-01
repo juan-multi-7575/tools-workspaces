@@ -82,7 +82,7 @@ async def test_linear_pipeline_stops_on_failure(monkeypatch):
 
 
 def test_cancelled_queued_download_stream_finishes(client):
-    item = client.post('/api/downloads', json={}).json()
+    item = client.post('/api/downloads', json={'url': 'https://example.com/video'}).json()
     client.post(f"/api/downloads/{item['id']}/cancel")
     response = client.get(f"/api/downloads/{item['id']}/stream")
     assert '"cancelled"' in response.text

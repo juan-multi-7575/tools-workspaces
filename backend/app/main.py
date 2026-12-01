@@ -68,6 +68,7 @@ async def _background_dep_check(app: FastAPI):
 async def lifespan(app: FastAPI):
     ensure_layout()
     mgr = get_manager()
+    mgr.load()
     settings = load_settings()
     mgr.set_max_concurrent(settings["download"]["max_concurrent"])
     regenerate_token()
@@ -77,6 +78,8 @@ async def lifespan(app: FastAPI):
     yield
     bg_dep_task.cancel()
     task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    await mgr.shutdown()
 
 
 from urllib.parse import urlsplit
@@ -180,46 +183,22 @@ async def get_downloader_media_info(url: str):
         raise HTTPException(status_code=400, detail="URL is required")
     clean_url = url.strip()
 
-    import urllib.request
-    import urllib.parse
-
-    # 1. Rapid oEmbed for YouTube links (<100ms)
-    if "youtube.com" in clean_url or "youtu.be" in clean_url:
-        oembed_url = f"https://www.youtube.com/oembed?url={urllib.parse.quote(clean_url)}&format=json"
-        try:
-            req = urllib.request.Request(oembed_url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=3.5) as resp:
-                if resp.status == 200:
-                    data = json.loads(resp.read().decode("utf-8"))
-                    return {
-                        "title": data.get("title"),
-                        "author_name": data.get("author_name"),
-                        "thumbnail_url": data.get("thumbnail_url"),
-                        "provider_name": data.get("provider_name", "YouTube"),
-                    }
-        except Exception:
-            pass
-
-    # 2. Fallback to lightweight yt-dlp metadata extraction
-    try:
-        cmd = ["yt-dlp", "--dump-single-json", "--flat-playlist", "--no-download", clean_url]
-        proc = await asyncio.create_subprocess_exec(
-            *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
-        )
-        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=5.0)
-        if proc.returncode == 0 and stdout:
-            info = json.loads(stdout.decode("utf-8"))
-            return {
-                "title": info.get("title"),
-                "author_name": info.get("uploader") or info.get("channel"),
-                "thumbnail_url": info.get("thumbnail"),
-                "duration": info.get("duration"),
-                "provider_name": info.get("extractor_key") or "Media",
-            }
-    except Exception:
-        pass
-
-    return {"title": None}
+    from app.tools.downloader import resolve_media_url
+    info = await asyncio.to_thread(resolve_media_url, clean_url)
+    if not info.get("ok"):
+        code = info.get("error_code") or "PREVIEW_UNAVAILABLE"
+        message = {"DEPENDENCY_UNAVAILABLE": "yt-dlp is not installed. Install the dependency and try again.",
+                   "INVALID_URL": "Enter a valid HTTP or HTTPS URL.",
+                   "PREVIEW_TIMEOUT": "Inspection timed out. Check the connection and try again."}.get(code,
+                       "Could not inspect this URL. Check the link, access permissions and connection, then try again.")
+        raise HTTPException(status_code=400 if code == "INVALID_URL" else 502, detail=public_error(code, message))
+    return {
+        "title": info.get("title"), "author_name": info.get("uploader"),
+        "thumbnail_url": info.get("thumbnail"), "duration": info.get("duration_seconds"),
+        "provider_name": info.get("extractor"), "formats": info.get("formats", []),
+        "subtitle_languages": info.get("subtitle_languages", []),
+        "automatic_subtitle_languages": info.get("automatic_subtitle_languages", []),
+    }
 
 
 @app.post("/api/tools/{tool_id}/execute")
@@ -285,8 +264,8 @@ async def get_recent_artifacts():
                 })
     dl_base = paths.downloads_dir()
     if dl_base.exists():
-        for f in dl_base.glob("*/*"):
-            if f.is_file() and not f.name.endswith(".part"):
+        for f in dl_base.glob("**/*"):
+            if f.is_file() and f.resolve().is_relative_to(dl_base.resolve()) and not f.name.endswith((".part", ".ytd")):
                 out.append({
                     "name": f.name,
                     "path": str(f.resolve()),
@@ -584,7 +563,7 @@ async def branch_run_route(workspace_id: str, run_id: str):
     return branch_from_run(workspace_id, run_id)
 
 
-@app.get("/api/workspaces/{workspace_id}/runs/{run_id}/artifacts/{artifact_name}/preview")
+@app.get("/api/workspaces/{workspace_id}/runs/{run_id}/artifacts/{artifact_name:path}/preview")
 async def preview_artifact(workspace_id: str, run_id: str, artifact_name: str):
     target = artifact_path(workspace_id, run_id, artifact_name)
     if target is None:
@@ -592,7 +571,7 @@ async def preview_artifact(workspace_id: str, run_id: str, artifact_name: str):
     return FileResponse(target)
 
 
-@app.get("/api/workspaces/{workspace_id}/runs/{run_id}/artifacts/{artifact_name}/download")
+@app.get("/api/workspaces/{workspace_id}/runs/{run_id}/artifacts/{artifact_name:path}/download")
 async def download_artifact(workspace_id: str, run_id: str, artifact_name: str):
     target = artifact_path(workspace_id, run_id, artifact_name)
     if target is None:
@@ -600,7 +579,7 @@ async def download_artifact(workspace_id: str, run_id: str, artifact_name: str):
     return FileResponse(target, filename=target.name, media_type="application/octet-stream")
 
 
-@app.delete("/api/workspaces/{workspace_id}/runs/{run_id}/artifacts/{artifact_name}")
+@app.delete("/api/workspaces/{workspace_id}/runs/{run_id}/artifacts/{artifact_name:path}")
 async def delete_artifact_route(workspace_id: str, run_id: str, artifact_name: str):
     return {"deleted": delete_artifact(workspace_id, run_id, artifact_name)}
 
@@ -614,7 +593,7 @@ async def delete_workspace_media_route(workspace_id: str, filename: str):
         raise HTTPException(status_code=409, detail=str(exc))
 
 
-@app.post("/api/workspaces/{workspace_id}/runs/{run_id}/artifacts/{artifact_name}/trim")
+@app.post("/api/workspaces/{workspace_id}/runs/{run_id}/artifacts/{artifact_name:path}/trim")
 async def trim_artifact_route(workspace_id: str, run_id: str, artifact_name: str, payload: dict):
     regions = payload.get("regions", [])
     produced = trim_artifact(workspace_id, run_id, artifact_name, regions)
@@ -648,8 +627,30 @@ async def remove_workspace(workspace_id: str):
     return {"deleted": delete_workspace(workspace_id)}
 
 
+def validate_download_request(payload: dict) -> None:
+    url = payload.get("url")
+    try:
+        parts = urlsplit(url if isinstance(url, str) else "")
+        if parts.scheme not in ("http", "https") or not parts.hostname or len(url) > 8192:
+            raise ValueError
+    except ValueError:
+        raise HTTPException(status_code=422, detail="A valid HTTP or HTTPS URL is required.")
+    limits = {"concurrent_fragments": (1, 16), "retries": (0, 100), "socket_timeout": (1, 300),
+              "max_downloads": (1, 1000), "playlist_start": (1, 100000), "playlist_end": (1, 100000)}
+    for key, (minimum, maximum) in limits.items():
+        value = payload.get(key)
+        if value in (None, ""):
+            continue
+        try:
+            if isinstance(value, bool) or str(int(value)) != str(value) or not minimum <= int(value) <= maximum:
+                raise ValueError
+        except (TypeError, ValueError, OverflowError):
+            raise HTTPException(status_code=422, detail=f"{key} must be an integer from {minimum} to {maximum}.")
+
+
 @app.post("/api/downloads")
 async def enqueue_download(payload: dict):
+    validate_download_request(payload)
     mgr = get_manager()
     task = mgr.enqueue(payload)
     return {"id": task.id, "status": task.status}
@@ -670,17 +671,23 @@ async def stream_download(task_id: str):
 
     async def event_stream():
         last_sequence = 0
+        last_status = None
         while True:
+            cancelling = task.status == "running" and task.cancel_event.is_set()
+            state = (task.status, cancelling)
+            if state != last_status and task.status not in ("completed", "failed", "cancelled", "interrupted"):
+                last_status = state
+                yield f"data: {json.dumps({'version': 1, 'id': task.id, 'status': task.status, 'cancelling': cancelling, 'progress': task.progress_queue.latest})}\n\n"
             for sequence, msg in task.progress_queue.snapshot():
                 if sequence <= last_sequence:
                     continue
                 last_sequence = sequence
                 # Only the manager can declare the final state.
-                if msg.get("status") not in ("completed", "failed", "cancelled"):
-                    update = {**msg, "status": "running", "progress": msg}
+                if msg.get("status") not in ("completed", "failed", "cancelled", "interrupted"):
+                    update = {**msg, "version": 1, "id": task.id, "sequence": sequence, "status": "running", "cancelling": cancelling, "progress": msg}
                     yield f"data: {json.dumps(update)}\n\n"
-            if task.status in ("completed", "failed", "cancelled"):
-                yield f"data: {json.dumps({'status': task.status, 'error': task.error, 'progress': task.progress_queue.latest})}\n\n"
+            if task.status in ("completed", "failed", "cancelled", "interrupted"):
+                yield f"data: {json.dumps({'version': 1, 'id': task.id, 'status': task.status, 'error': task.error, 'progress': task.progress_queue.latest, 'result': task.result, 'completed_at': task.completed_at})}\n\n"
                 break
             await asyncio.sleep(0.2)
 
@@ -694,9 +701,23 @@ async def cancel_download(task_id: str):
     return {"cancelled": ok}
 
 
+@app.post("/api/downloads/{task_id}/retry")
+async def retry_download(task_id: str):
+    mgr = get_manager()
+    if mgr.get(task_id) is None:
+        raise HTTPException(status_code=404, detail="Download not found")
+    task = mgr.retry(task_id)
+    if task is None:
+        raise HTTPException(status_code=409, detail="Download cannot be retried; re-enter its URL and settings.")
+    return {"id": task.id, "status": task.status}
+
+
 @app.delete("/api/downloads/{task_id}")
 async def remove_download_task(task_id: str):
     mgr = get_manager()
+    task = mgr.get(task_id)
+    if task and task.status == "running":
+        raise HTTPException(status_code=409, detail="Cancel the download and wait for it to stop before removing it.")
     ok = mgr.remove_task(task_id)
     return {"deleted": ok}
 
@@ -724,6 +745,7 @@ async def remote_enqueue(payload: dict):
     if payload.get("token") != get_token():
         raise HTTPException(status_code=403, detail="invalid token")
     params = {k: v for k, v in payload.items() if k != "token"}
+    validate_download_request(params)
     task = get_manager().enqueue(params)
     return {"id": task.id, "status": task.status}
 

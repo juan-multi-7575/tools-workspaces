@@ -95,6 +95,10 @@ export interface DownloadTask {
     download_mode?: string
     [key: string]: unknown
   }
+  retryable?: boolean
+  display_title?: string | null
+  cancelling?: boolean
+  reconnecting?: boolean
   result?: {
     status?: string
     artifacts?: { name: string; path: string; kind?: string }[]
@@ -413,6 +417,7 @@ export const api = {
     request<{ deleted: boolean }>(`/api/downloads/${taskId}`, { method: 'DELETE' }),
   clearDownloads: () =>
     request<{ cleared: number }>('/api/downloads', { method: 'DELETE' }),
+  retryDownload: (taskId: string) => request<{ id: string; status: string }>(`/api/downloads/${taskId}/retry`, { method: 'POST' }),
   downloadStreamUrl: (taskId: string) => resolveUrl(`/api/downloads/${taskId}/stream`),
   getDeps: () =>
     request<{ dependencies: { name: string; installed?: string | null; latest?: string | null }[] }>(
@@ -450,6 +455,9 @@ export const api = {
       thumbnail_url?: string | null
       duration?: number | null
       provider_name?: string | null
+      formats?: { format_id: string; ext?: string | null; resolution?: string | null; vcodec?: string | null; acodec?: string | null }[]
+      subtitle_languages?: string[]
+      automatic_subtitle_languages?: string[]
     }>(`/api/tools/downloader/info?url=${encodeURIComponent(url)}`),
   getRecentArtifacts: () =>
     request<{

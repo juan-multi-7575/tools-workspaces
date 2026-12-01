@@ -65,8 +65,10 @@ export class DownloadProgressStore {
   clear(id?: string) {
     if (id) {
       this.progressMap.delete(id)
+      this.pendingBatch.delete(id)
     } else {
       this.progressMap.clear()
+      this.pendingBatch.clear()
     }
   }
 }
@@ -167,7 +169,15 @@ export class ActivityStreamCoordinator {
   }
 
   setTasks(tasks: DownloadTask[]) {
-    this.tasks = tasks
+    const terminal = new Set(['completed', 'failed', 'cancelled', 'interrupted'])
+    const previous = new Map(this.tasks.map((task) => [task.id, task]))
+    const ids = new Set(tasks.map((task) => task.id))
+    for (const task of this.tasks) if (!ids.has(task.id)) downloadProgressStore.clear(task.id)
+    // A list request started before an SSE terminal frame must not resurrect a job.
+    this.tasks = tasks.map((task) => {
+      const old = previous.get(task.id)
+      return old && terminal.has(old.status) && !terminal.has(task.status) ? old : old?.reconnecting && !terminal.has(task.status) ? { ...task, reconnecting: true } : task
+    })
     this.syncStreams()
     this.notify()
   }
@@ -175,9 +185,7 @@ export class ActivityStreamCoordinator {
   async loadTasks() {
     try {
       const res = await api.listDownloads()
-      this.tasks = res.downloads || []
-      this.syncStreams()
-      this.notify()
+      this.setTasks(res.downloads || [])
     } catch {
       // Ignore network hiccup
     }
@@ -189,6 +197,10 @@ export class ActivityStreamCoordinator {
 
   syncStreams() {
     const liveTasks = this.tasks.filter((t) => t.status === 'queued' || t.status === 'running')
+    const liveIds = new Set(liveTasks.map((t) => t.id))
+    for (const [id, source] of Object.entries(this.sources)) {
+      if (!liveIds.has(id)) { source.close(); delete this.sources[id] }
+    }
     for (const t of liveTasks) {
       if (this.sources[t.id]) continue
       try {
@@ -198,31 +210,34 @@ export class ActivityStreamCoordinator {
         es.onmessage = (e) => {
           try {
             const msg = JSON.parse(e.data) as DownloadTask
+            const current = this.tasks.find((task) => task.id === t.id)
+            if (!current || (['completed', 'failed', 'cancelled', 'interrupted'].includes(current.status) && !['completed', 'failed', 'cancelled', 'interrupted'].includes(msg.status))) return
             // Publish progress tick to ephemeral external store ONLY
             const p = msg.progress as { percent?: number; _percent_str?: string; _speed_str?: string; _eta_str?: string }
             let percent = 0
-            if (typeof p?.percent === 'number') percent = Math.round(p.percent)
+            if (msg.status === 'completed') percent = 100
+            else if (typeof p?.percent === 'number') percent = Math.round(p.percent)
             else if (typeof p?._percent_str === 'string') {
               const m = p._percent_str.match(/(\d+(?:\.\d+)?)/)
               if (m) percent = Math.min(100, Math.round(Number(m[1])))
-            } else if (msg.status === 'completed') {
-              percent = 100
             }
 
             downloadProgressStore.setProgress(t.id, {
               percent,
-              speed: p?._speed_str,
-              eta: p?._eta_str,
+              speed: (p as { speed?: string })?.speed ?? p?._speed_str,
+              eta: (p as { eta?: string })?.eta ?? p?._eta_str,
               raw: msg.progress,
             })
 
             // Only update durable task list if status changed or finished
-            if (msg.status !== t.status || msg.status === 'completed' || msg.status === 'failed') {
+            if (msg.status !== this.tasks.find((task) => task.id === t.id)?.status || Boolean(msg.cancelling) !== Boolean(this.tasks.find((task) => task.id === t.id)?.cancelling) || this.tasks.find((task) => task.id === t.id)?.reconnecting || ['completed', 'failed', 'cancelled', 'interrupted'].includes(msg.status)) {
               this.tasks = this.tasks.map((task) =>
                 task.id === t.id
                   ? {
                       ...task,
                       status: msg.status,
+                      cancelling: Boolean(msg.cancelling),
+                      reconnecting: false,
                       error: msg.error,
                       result: msg.result || task.result,
                       completed_at: msg.completed_at || task.completed_at,
@@ -231,7 +246,7 @@ export class ActivityStreamCoordinator {
               )
               this.notify()
 
-              if (['completed', 'failed', 'cancelled'].includes(msg.status)) {
+              if (['completed', 'failed', 'cancelled', 'interrupted'].includes(msg.status)) {
                 es.close()
                 delete this.sources[t.id]
                 // Event-driven cache invalidation: refresh artifacts when download completes
@@ -244,9 +259,11 @@ export class ActivityStreamCoordinator {
           }
         }
 
+        // EventSource reconnects automatically after transient network failures.
         es.onerror = () => {
-          es.close()
-          delete this.sources[t.id]
+          this.tasks = this.tasks.map((task) => task.id === t.id ? { ...task, reconnecting: true } : task)
+          this.notify()
+          void this.loadTasks()
         }
       } catch {
         /* ignore connection error */

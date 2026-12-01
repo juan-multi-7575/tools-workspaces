@@ -88,11 +88,7 @@ def test_starter_templates_use_dotted_ids_and_composite_preset():
         t for t in workspaces.DEFAULT_STARTER_TEMPLATES
         if t.get("preset_id") == "media.youtube_to_mp4" or t.get("name") == "media.youtube_to_mp4"
     )
-    assert preset["chain"] == [
-        "media.download.resolve",
-        "media.download.format_select",
-        "media.subtitle.fetch",
-    ]
+    assert preset["chain"] == ["media.download.yt-dlp"]
 
 
 def test_gc_dry_run_lists_but_keeps():

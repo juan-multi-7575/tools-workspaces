@@ -1,4 +1,4 @@
-from app.tools.base import Artifact, Tool, ToolManifest, ToolRunContext, ToolResult
+from app.tools.base import Tool, ToolManifest, ToolRunContext, ToolResult
 
 
 class FormatSelectorTool(Tool):
@@ -9,7 +9,7 @@ class FormatSelectorTool(Tool):
         category="Media",
         tags=["media", "download", "format"],
         input_kinds=["any"],
-        output_kinds=["video", "audio"],
+        output_kinds=[],
         parameters_schema={
             "url": {"type": "string", "title": "Media URL"},
             "format": {"type": "string", "title": "Format preset", "default": "best"},
@@ -22,5 +22,4 @@ class FormatSelectorTool(Tool):
         if not url:
             return ToolResult(artifacts=[], status="failed", error="input file not found: url is required")
         fmt = params.get("format", "best")
-        return ToolResult(artifacts=[Artifact(path=url, kind="video", name="format.txt")],
-                          status="completed", output_text=f"{url}@{fmt}")
+        return ToolResult(status="completed", data={"url": url, "format": fmt}, output_text=f"{url}@{fmt}")

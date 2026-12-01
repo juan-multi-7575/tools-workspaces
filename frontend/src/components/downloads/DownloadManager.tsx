@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
+import { activityStreamCoordinator, useDownloadProgress } from '../../lib/activityStore'
 import { api, type DownloadTask } from '../../lib/api'
 import { cleanOptions } from '../../lib/utils'
 import { X, Plus, ArrowDownToLine, Ban, CheckCircle2, AlertCircle, Clock, Loader2, Link2, Clipboard } from 'lucide-react'
@@ -10,6 +11,13 @@ const STATUS_LABEL: Record<string, string> = {
   completed: 'Completed',
   failed: 'Failed',
   cancelled: 'Cancelled',
+  interrupted: 'Interrupted',
+}
+
+function DownloadProgressBar({ task: t }: { task: DownloadTask }) {
+  const progress = useDownloadProgress(t.id)
+  const pct = progress?.percent ?? progressPercent(t)
+  return <><div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800" role="progressbar" aria-label="Download progress" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100}><div className="h-full rounded-full bg-wave-accent transition-all duration-200" style={{ width: `${pct}%` }} /></div>{t.status === 'running' && <div className="font-mono text-xs text-zinc-500">PROGRESS: {pct}%</div>}</>
 }
 
 function progressPercent(t: DownloadTask): number {
@@ -28,39 +36,12 @@ export default function DownloadManager() {
   const [url, setUrl] = useState('')
   const [options, setOptions] = useState<DownloadOptions>({})
   const [adding, setAdding] = useState(false)
-  const sources = useRef<Record<string, EventSource>>({})
-
-  const refresh = () => api.listDownloads().then(({ downloads }) => setTasks(downloads))
+  const refresh = () => activityStreamCoordinator.loadTasks()
 
   useEffect(() => {
-    refresh()
-  }, [])
-
-  useEffect(() => {
-    for (const t of tasks) {
-      if (sources.current[t.id] || !['queued', 'running'].includes(t.status)) continue
-      const es = new EventSource(api.downloadStreamUrl(t.id))
-      sources.current[t.id] = es
-      es.onmessage = (e) => {
-        try {
-          const msg = JSON.parse(e.data) as DownloadTask
-          setTasks((prev) => prev.map((p) => (p.id === t.id ? { ...p, status: msg.status, progress: msg.progress, error: msg.error } : p)))
-          if (['completed', 'failed', 'cancelled'].includes(msg.status)) {
-            es.close()
-            delete sources.current[t.id]
-          }
-        } catch {
-          /* ignore malformed frame */
-        }
-      }
-    }
-  }, [tasks])
-
-  useEffect(() => {
-    const current = sources.current
-    return () => {
-      Object.values(current).forEach((s) => s.close())
-    }
+    const unsubscribe = activityStreamCoordinator.subscribeTasks(setTasks)
+    void refresh()
+    return unsubscribe
   }, [])
 
   const add = async () => {
@@ -205,7 +186,6 @@ export default function DownloadManager() {
                   .slice()
                   .reverse()
                   .map((t) => {
-                    const pct = progressPercent(t)
                     const live = t.status === 'running' || t.status === 'queued'
                     return (
                       <div
@@ -244,30 +224,8 @@ export default function DownloadManager() {
                           </div>
                         </div>
 
-                        {/* Progress bar */}
-                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
-                          <div
-                            className={
-                              'h-full rounded-full transition-all duration-200 ' +
-                              (t.status === 'failed'
-                                ? 'bg-wave-error'
-                                : t.status === 'cancelled'
-                                  ? 'bg-zinc-600'
-                                  : 'bg-wave-accent')
-                            }
-                            style={{ width: `${pct}%` }}
-                          />
-                        </div>
-
-                        {t.error && (
-                          <p className="font-mono text-xs text-wave-error leading-tight break-all">{t.error}</p>
-                        )}
-                        {t.status === 'running' && (
-                          <div className="flex items-center justify-between font-mono text-xs text-zinc-500">
-                            <span>PROGRESS: {pct}%</span>
-                            <span className="text-zinc-400">DOWNLOADING</span>
-                          </div>
-                        )}
+                        <DownloadProgressBar task={t} />
+                        {t.error && <p className="font-mono text-xs text-wave-error leading-tight break-all">{t.error}</p>}
                       </div>
                     )
                   })

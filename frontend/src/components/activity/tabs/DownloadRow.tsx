@@ -1,12 +1,13 @@
 import { memo } from 'react'
 import { AlertCircle, Ban, Play, Copy, Check, Trash2 } from 'lucide-react'
-import type { DownloadTask } from '../../../lib/api'
+import { resolveUrl, type DownloadTask } from '../../../lib/api'
 import { useDownloadProgress } from '../../../lib/activityStore'
 
 interface DownloadRowProps {
   task: DownloadTask
   onCancel: (id: string) => void
   onRemove: (id: string) => void
+  onRetry: (id: string) => void
   onPlayMedia?: (media: { name: string; path: string; kind?: string }) => void
   onCopyPath: (path: string) => void
   copiedPath: string | null
@@ -16,6 +17,7 @@ export const DownloadRow = memo(function DownloadRow({
   task: t,
   onCancel,
   onRemove,
+  onRetry,
   onPlayMedia,
   onCopyPath,
   copiedPath,
@@ -52,7 +54,7 @@ export const DownloadRow = memo(function DownloadRow({
           </div>
 
           <p className="font-mono text-xs font-bold text-brand-espresso truncate" title={t.params?.url}>
-            {t.params?.url || 'Direct Download Task'}
+            {t.display_title || t.params?.url || 'Direct Download Task'}
           </p>
         </div>
 
@@ -60,17 +62,19 @@ export const DownloadRow = memo(function DownloadRow({
           {isLive ? (
             <button
               onClick={() => onCancel(t.id)}
+              disabled={t.cancelling}
               className="inline-flex items-center gap-1 rounded border border-accent-contrast/40 bg-accent-contrast/10 px-2 py-1 text-xs font-semibold text-accent-contrast hover:bg-accent-contrast/20 transition-all"
               title="Cancel download"
             >
               <Ban className="size-2.5" />
-              <span>Cancel</span>
+              <span>{t.cancelling ? 'Stopping…' : 'Cancel'}</span>
             </button>
           ) : (
             <button
               onClick={() => onRemove(t.id)}
               className="p-1 text-brand-caramel-text/60 hover:text-accent-contrast hover:bg-brand-cream-dark rounded transition-colors"
               title="Dismiss record"
+              aria-label={`Dismiss download ${t.display_title || t.id}`}
             >
               <Trash2 className="size-3" />
             </button>
@@ -97,6 +101,8 @@ export const DownloadRow = memo(function DownloadRow({
         </div>
       )}
 
+      {t.reconnecting && <p role="status">Reconnecting; progress may be stale.</p>}
+      {['failed', 'cancelled', 'interrupted'].includes(t.status) && t.retryable !== false && <button onClick={() => onRetry(t.id)}>Retry</button>}
       {t.error && (
         <div className="rounded-lg border border-accent-contrast/30 bg-accent-contrast/10 p-2 font-mono text-xs text-accent-contrast leading-tight flex items-start gap-1.5">
           <AlertCircle className="size-3 shrink-0 mt-0.5" />
@@ -104,43 +110,20 @@ export const DownloadRow = memo(function DownloadRow({
         </div>
       )}
 
-      {/* Completed Download Quick Actions */}
-      {t.status === 'completed' && (
-        <div className="border-t border-brand-sage/40 pt-2 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5">
-            {onPlayMedia && (
-              <button
-                onClick={() =>
-                  onPlayMedia({
-                    name: `Task-${t.id}.mp4`,
-                    path: `downloads/downloader/`,
-                    kind: 'media',
-                  })
-                }
-                className="inline-flex items-center gap-1 rounded bg-brand-caramel px-2 py-0.5 text-xs font-semibold text-brand-cream-light hover:bg-brand-caramel-hover transition-all"
-              >
-                <Play className="size-2.5 fill-current" />
-                Play
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => onCopyPath(`downloads/downloader/`)}
-              className="inline-flex items-center gap-1 rounded border border-brand-sage bg-brand-cream-dark px-2 py-0.5 text-xs font-semibold text-brand-espresso hover:bg-brand-sage/40 transition-all"
-            >
-              {copiedPath === `downloads/downloader/` ? (
-                <>
-                  <Check className="size-2.5 text-emerald-700" />
-                  <span>Copied</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="size-2.5 text-brand-caramel" />
-                  <span>Path</span>
-                </>
+      {t.status === 'completed' && Boolean(t.result?.artifacts?.length) && (
+        <div className="border-t border-brand-sage/40 pt-2 space-y-2">
+          {t.result?.artifacts?.map((artifact) => (
+            <div key={artifact.path} className="flex flex-wrap items-center gap-2 text-xs">
+              <a className="font-semibold underline break-all" href={resolveUrl(`/api/artifacts/content?path=${encodeURIComponent(artifact.path)}`)} download={artifact.name}>{artifact.name}</a>
+              {onPlayMedia && (artifact.kind === 'audio' || artifact.kind === 'video') && (
+                <button onClick={() => onPlayMedia(artifact)} aria-label={`Play ${artifact.name}`} className="inline-flex items-center gap-1 rounded bg-brand-caramel px-2 py-0.5 text-xs font-semibold text-brand-cream-light"><Play className="size-2.5 fill-current" />Play</button>
               )}
-            </button>
-          </div>
+              <button type="button" onClick={() => onCopyPath(artifact.path)} aria-label={`Copy path for ${artifact.name}`} className="inline-flex items-center gap-1 rounded border border-brand-sage bg-brand-cream-dark px-2 py-0.5 text-xs font-semibold text-brand-espresso">
+                {copiedPath === artifact.path ? <><Check className="size-2.5" />Copied</> : <><Copy className="size-2.5" />Path</>}
+              </button>
+            </div>
+          ))}
+          <a href="/t/media.download.yt-dlp/workspace">View downloads</a>
         </div>
       )}
     </div>

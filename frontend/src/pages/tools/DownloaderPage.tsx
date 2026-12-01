@@ -62,7 +62,7 @@ const DOWNLOADER_FORM_KEYS: ReadonlySet<string> = new Set([
 const RESOLVE_SCOPE_ID = 'tool-scope'
 
 const ACTIVE_STATUSES = new Set(['queued', 'running'])
-const TERMINAL_STATUSES = new Set(['completed', 'failed', 'cancelled'])
+const TERMINAL_STATUSES = new Set(['completed', 'failed', 'cancelled', 'interrupted'])
 const POLL_MS = 4000
 
 type Tone = 'info' | 'ok' | 'error'

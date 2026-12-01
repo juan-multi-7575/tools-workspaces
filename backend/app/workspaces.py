@@ -7,6 +7,7 @@ import time
 import zipfile
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from app import paths
 from app.depmgr.environ import env_for
@@ -87,13 +88,7 @@ DEFAULT_STARTER_TEMPLATES: list[dict[str, Any]] = [
     {
         "name": "media.youtube_to_mp4",
         "preset_id": "media.youtube_to_mp4",
-        "chain": [
-            "media.download.resolve",
-            "media.download.format_select",
-            # NOTE: media.thumbnail.get is a branch alternative after format_select
-            # (takes video input), not a linear step — subtitle.fetch outputs document.
-            "media.subtitle.fetch",
-        ],
+        "chain": ["media.download.yt-dlp"],
     },
 ]
 
@@ -150,9 +145,9 @@ def list_runs(workspace_id: str) -> list[dict[str, Any]]:
             art_dir = run_path / "artifacts"
             target_dir = art_dir if art_dir.exists() else run_path
             artifacts = [
-                {"name": p.name, "size": p.stat().st_size}
-                for p in target_dir.iterdir()
-                if p.is_file() and p.name != "manifest.json"
+                {"name": p.name, "path": p.relative_to(target_dir).as_posix(), "size": p.stat().st_size}
+                for p in target_dir.rglob("*")
+                if p.is_file() and p.resolve().is_relative_to(target_dir.resolve()) and p.name != "manifest.json"
             ]
             run_item: dict[str, Any] = {
                 "id": run_path.name,
@@ -188,8 +183,8 @@ def list_artifacts(workspace_id: str, run_id: str) -> list[dict[str, Any]]:
     base = paths.run_dir(workspace_id, run_id)
     return [
         {"name": p.name, "path": str(p.relative_to(base)), "size": p.stat().st_size}
-        for p in base.iterdir()
-        if p.is_file() and p.name != "manifest.json"
+        for p in base.rglob("*")
+        if p.is_file() and p.resolve().is_relative_to(base.resolve()) and p.name != "manifest.json"
     ]
 
 
@@ -272,7 +267,7 @@ def delete_workspace_media_file(workspace_id: str, filename: str) -> bool:
     if filename != safe_name or "/" in filename or "\\" in filename:
         return False
     runs_dir = paths.workspace_runs_dir(workspace_id)
-    matches = [f for f in runs_dir.glob(f"*/artifacts/{safe_name}") if f.is_file() or f.is_symlink()]
+    matches = [f for f in runs_dir.glob(f"*/artifacts/**/{safe_name}") if f.is_file() or f.is_symlink()]
     if len(matches) > 1:
         raise ValueError("Multiple artifacts have this name; delete a specific run artifact")
     if matches:
@@ -364,10 +359,10 @@ def list_workspace_media(workspace_id: str) -> dict[str, Any]:
                 except Exception:
                     pass
 
-            for f in sorted(target_dir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+            for f in sorted(target_dir.rglob("*"), key=lambda p: p.stat().st_mtime, reverse=True):
                 if "_scratch" in f.name or f.name.startswith("scratch_"):
                     continue
-                if not f.is_file() or f.name == "manifest.json" or f.suffix in (".part", ".ytd"):
+                if not f.is_file() or not f.resolve().is_relative_to(target_dir.resolve()) or f.name == "manifest.json" or f.suffix in (".part", ".ytd"):
                     continue
                 # Skip broken symlinks or zero-byte placeholders
                 try:
@@ -393,8 +388,8 @@ def list_workspace_media(workspace_id: str) -> dict[str, Any]:
                     "tool_id": manifest_info.get("tool_id"),
                     "pipeline_run_id": manifest_info.get("pipeline_run_id"),
                     "bundle_name": manifest_info.get("bundle_name"),
-                    "preview_url": f"/api/workspaces/{workspace_id}/runs/{run_id}/artifacts/{f.name}/preview",
-                    "download_url": f"/api/workspaces/{workspace_id}/runs/{run_id}/artifacts/{f.name}/download",
+                    "preview_url": f"/api/workspaces/{workspace_id}/runs/{run_id}/artifacts/{quote(f.relative_to(target_dir).as_posix(), safe='/')}/preview",
+                    "download_url": f"/api/workspaces/{workspace_id}/runs/{run_id}/artifacts/{quote(f.relative_to(target_dir).as_posix(), safe='/')}/download",
                 }
                 seen_names[lower_name] = f_item
                 files_by_category[cat].append(f_item)
@@ -490,14 +485,15 @@ def list_pipeline_runs(workspace_id: str) -> list[dict[str, Any]]:
         for art in run.get("artifacts", []):
             name = art.get("name", "")
             cat = _categorize_file(name)
+            artifact_relative_path = art.get("path", name)
             art_info = {
                 "name": name,
                 "size": art.get("size", 0),
                 "category": cat,
                 "run_id": run["id"],
                 "tool_id": run.get("tool_id"),
-                "preview_url": f"/api/workspaces/{workspace_id}/runs/{run['id']}/artifacts/{name}/preview",
-                "download_url": f"/api/workspaces/{workspace_id}/runs/{run['id']}/artifacts/{name}/download",
+                "preview_url": f"/api/workspaces/{workspace_id}/runs/{run['id']}/artifacts/{quote(artifact_relative_path, safe='/')}/preview",
+                "download_url": f"/api/workspaces/{workspace_id}/runs/{run['id']}/artifacts/{quote(artifact_relative_path, safe='/')}/download",
             }
             grp["media"]["all_artifacts"].append(art_info)
             if cat == "video" and not grp["media"]["video"]:
