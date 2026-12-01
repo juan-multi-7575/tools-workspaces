@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -11,6 +12,32 @@ from urllib.parse import quote
 
 from app import paths
 from app.depmgr.environ import env_for
+
+# Workspace ids and run ids are used to build filesystem paths. They must be
+# validated before they reach any path helper so a crafted id (e.g. "..") can
+# never traverse outside the workspaces directory.
+_SAFE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def validate_id(value: str, kind: str = "id") -> str:
+    """Reject ids that could traverse the filesystem or abuse path helpers."""
+    if (
+        not isinstance(value, str)
+        or not value
+        or not _SAFE_ID_RE.fullmatch(value)
+        or ".." in value
+    ):
+        raise ValueError(f"Invalid {kind}: {value!r}")
+    return value
+
+
+def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
+    """Write JSON atomically (temp file + replace) so a crash mid-write never
+    leaves a corrupt metadata file behind."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    tmp.replace(path)
 
 
 def create_workspace(name: str) -> dict[str, Any]:
@@ -31,10 +58,23 @@ def list_workspaces() -> list[dict[str, Any]]:
     for p in paths.WORKSPACES.iterdir():
         if p.is_dir():
             meta_path = p / "meta.json"
+            entry = None
             if meta_path.exists():
-                entry = json.loads(meta_path.read_text())
-            else:
+                try:
+                    parsed = json.loads(meta_path.read_text())
+                    if isinstance(parsed, dict):
+                        entry = parsed
+                except Exception:
+                    entry = None
+            if entry is None:
+                # Corrupt or missing metadata: still list the directory so the
+                # user can see and repair it instead of breaking the whole page.
                 entry = {"id": p.name, "name": p.name, "templates": [], "runs": []}
+                entry["meta_valid"] = False
+            entry.setdefault("id", p.name)
+            entry.setdefault("name", p.name)
+            entry.setdefault("templates", [])
+            entry.setdefault("runs", [])
             try:
                 entry["pipeline_runs"] = len(list_pipeline_runs(p.name))
             except Exception:
@@ -43,95 +83,200 @@ def list_workspaces() -> list[dict[str, Any]]:
     return out
 
 
+def repair_workspace_meta(workspace_id: str) -> dict[str, Any]:
+    """Rewrite a workspace's meta.json with normalized defaults, preserving any
+    valid existing fields (name, templates, runs)."""
+    validate_id(workspace_id, "workspace id")
+    root = paths.workspace_root(workspace_id)
+    meta_path = root / "meta.json"
+    meta: dict[str, Any] = {"id": workspace_id, "name": workspace_id, "templates": [], "runs": []}
+    if meta_path.exists():
+        try:
+            parsed = json.loads(meta_path.read_text())
+            if isinstance(parsed, dict):
+                if isinstance(parsed.get("name"), str) and parsed["name"].strip():
+                    meta["name"] = parsed["name"]
+                if isinstance(parsed.get("templates"), list):
+                    meta["templates"] = parsed["templates"]
+                if isinstance(parsed.get("runs"), list):
+                    meta["runs"] = parsed["runs"]
+        except Exception:
+            pass
+    _atomic_write_json(meta_path, meta)
+    return meta
+
+
 def save_run_meta(workspace_id: str, run_id: str, record: dict[str, Any]) -> None:
+    validate_id(workspace_id, "workspace id")
+    validate_id(run_id, "run id")
     # 1. Atomic per-run manifest write
     run_folder = paths.workspace_runs_dir(workspace_id) / run_id
     run_folder.mkdir(parents=True, exist_ok=True)
     manifest_path = run_folder / "manifest.json"
     manifest_data = dict(record)
     manifest_data.setdefault("timestamp", time.time())
-    manifest_path.write_text(json.dumps(manifest_data, indent=2))
+    _atomic_write_json(manifest_path, manifest_data)
 
-    # 2. Workspace root summary update
+    # 2. Workspace root summary update (atomic read-modify-write)
     meta_path = paths.workspace_root(workspace_id) / "meta.json"
     if meta_path.exists():
-        meta = json.loads(meta_path.read_text())
+        try:
+            meta = json.loads(meta_path.read_text())
+            if not isinstance(meta, dict):
+                meta = {}
+        except Exception:
+            meta = {}
     else:
-        meta = {"id": workspace_id, "name": workspace_id, "templates": [], "runs": []}
+        meta = {}
+    meta.setdefault("id", workspace_id)
+    meta.setdefault("name", workspace_id)
+    meta.setdefault("templates", [])
     runs = meta.setdefault("runs", [])
     for i, r in enumerate(runs):
-        if r.get("id") == run_id:
+        if isinstance(r, dict) and r.get("id") == run_id:
             runs[i] = record
             break
     else:
         runs.append(record)
-    meta_path.write_text(json.dumps(meta, indent=2))
+    _atomic_write_json(meta_path, meta)
 
 
+# Single source of truth for starter workflows. The frontend consumes this
+# list through the templates API (starters=true) — do not duplicate it there.
 DEFAULT_STARTER_TEMPLATES: list[dict[str, Any]] = [
     {
-        "name": "🎬 Video to Subtitles (YouTube ➔ Audio Extractor ➔ Subtitles SRT)",
+        "name": "🌐 YouTube to English Subtitles (Translated)",
+        "desc": "Download ➔ Audio Extract ➔ Whisper Translate directly to English SRT",
         "chain": ["media.download.yt-dlp", "audio_processor", "transcriber"],
+        "default_params": {"transcriber": {"task": "translate", "output_format": "srt"}},
+    },
+    {
+        "name": "🎬 Video to Original Subtitles (SRT)",
+        "desc": "Download ➔ Audio Extract ➔ Whisper Transcribe (Original Language)",
+        "chain": ["media.download.yt-dlp", "audio_processor", "transcriber"],
+        "default_params": {"transcriber": {"task": "transcribe", "output_format": "srt"}},
     },
     {
         "name": "⚡ Direct Video to Subtitles (YouTube ➔ Subtitles SRT)",
+        "desc": "Download ➔ Whisper Transcribe, skipping audio extraction",
         "chain": ["media.download.yt-dlp", "transcriber"],
+        "default_params": {"transcriber": {"task": "transcribe", "output_format": "srt"}},
+    },
+    {
+        "name": "🤖 AI Subtitle Translator (LLM)",
+        "desc": "Download ➔ Transcribe ➔ LLM Translate to Target Language",
+        "chain": ["media.download.yt-dlp", "audio_processor", "transcriber", "subtitle.translate.srt"],
+        "default_params": {
+            "transcriber": {"task": "transcribe", "output_format": "srt"},
+            "subtitle.translate.srt": {"target_lang": "English", "provider": "groq"},
+        },
     },
     {
         "name": "🎵 Video to Audio Extractor (YouTube ➔ WAV/MP3)",
+        "desc": "Download ➔ Extract High-Quality WAV/MP3",
         "chain": ["media.download.yt-dlp", "audio_processor"],
+        "default_params": {"audio_processor": {"output_format": "wav"}},
     },
     {
         "name": "📝 Video to Text Summary (YouTube ➔ Transcribe ➔ AI Summary)",
+        "desc": "Download ➔ Transcribe ➔ LLM Summary of the transcript",
         "chain": ["media.download.yt-dlp", "transcriber", "text.translate.llm"],
+        "default_params": {"transcriber": {"task": "transcribe", "output_format": "srt"}},
+    },
+    {
+        "name": "📝 Video to AI Summary & Insights",
+        "desc": "Download ➔ Audio Extract ➔ Transcribe ➔ Executive Summary",
+        "chain": ["media.download.yt-dlp", "audio_processor", "transcriber", "summarizer"],
+        "default_params": {
+            "transcriber": {"task": "transcribe", "output_format": "srt"},
+            "summarizer": {"format": "bullet_points"},
+        },
     },
     {
         "name": "media.youtube_to_mp4",
         "preset_id": "media.youtube_to_mp4",
+        "desc": "Plain downloader preset for the media.download.yt-dlp tool",
         "chain": ["media.download.yt-dlp"],
     },
 ]
 
 
-def list_templates(workspace_id: str, include_starters: bool = False) -> list[dict[str, Any]]:
+def list_templates(workspace_id: str, include_starters: bool = False) -> dict[str, Any]:
+    """Return workspace templates. With include_starters=True the response
+    carries both the canonical starter set and the user's custom templates,
+    each tagged with is_starter so the UI can render them in separate slots."""
     custom: list[dict[str, Any]] = []
     meta_path = paths.workspace_root(workspace_id) / "meta.json"
     if meta_path.exists():
         try:
             meta = json.loads(meta_path.read_text())
-            custom = meta.get("templates", [])
+            raw = meta.get("templates", [])
+            if isinstance(raw, list):
+                custom = [t for t in raw if isinstance(t, dict)]
         except Exception:
             pass
-    if include_starters:
-        custom_names = {t.get("name") for t in custom}
-        starters = [t for t in DEFAULT_STARTER_TEMPLATES if t.get("name") not in custom_names]
-        return starters + custom
-    return custom
+    for t in custom:
+        t.setdefault("is_starter", False)
+
+    if not include_starters:
+        return {"starters": [], "templates": custom}
+
+    custom_names = {t.get("name") for t in custom}
+    starters = [
+        dict(t, is_starter=True)
+        for t in DEFAULT_STARTER_TEMPLATES
+        if t.get("name") not in custom_names
+    ]
+    return {"starters": starters, "templates": starters + custom}
 
 
-def save_template(workspace_id: str, name: str, chain: list[str]) -> dict[str, Any]:
+def save_template(
+    workspace_id: str,
+    name: str,
+    chain: list[str],
+    default_params: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    validate_id(workspace_id, "workspace id")
     meta_path = paths.workspace_root(workspace_id) / "meta.json"
     if meta_path.exists():
-        meta = json.loads(meta_path.read_text())
+        try:
+            meta = json.loads(meta_path.read_text())
+            if not isinstance(meta, dict):
+                meta = {}
+        except Exception:
+            meta = {}
     else:
-        meta = {"id": workspace_id, "name": workspace_id, "templates": [], "runs": []}
+        meta = {}
+    meta.setdefault("id", workspace_id)
+    meta.setdefault("name", workspace_id)
+    meta.setdefault("runs", [])
     templates = meta.setdefault("templates", [])
-    template = {"name": name, "chain": chain}
+    template = {"name": name, "chain": chain, "is_starter": False}
+    if default_params:
+        template["default_params"] = default_params
+    # Saving over an existing name updates it in place instead of duplicating.
+    templates[:] = [t for t in templates if not (isinstance(t, dict) and t.get("name") == name)]
     templates.append(template)
-    meta_path.write_text(json.dumps(meta, indent=2))
+    _atomic_write_json(meta_path, meta)
     return template
 
 
 def delete_template(workspace_id: str, name: str) -> bool:
+    validate_id(workspace_id, "workspace id")
     meta_path = paths.workspace_root(workspace_id) / "meta.json"
     if not meta_path.exists():
         return False
-    meta = json.loads(meta_path.read_text())
+    try:
+        meta = json.loads(meta_path.read_text())
+    except Exception:
+        return False
+    if not isinstance(meta, dict):
+        return False
     before = len(meta.get("templates", []))
-    meta["templates"] = [t for t in meta.get("templates", []) if t.get("name") != name]
+    meta["templates"] = [t for t in meta.get("templates", []) if not (isinstance(t, dict) and t.get("name") == name)]
     if len(meta["templates"]) == before:
         return False
-    meta_path.write_text(json.dumps(meta, indent=2))
+    _atomic_write_json(meta_path, meta)
     return True
 
 
@@ -180,6 +325,8 @@ def list_runs(workspace_id: str) -> list[dict[str, Any]]:
 
 
 def list_artifacts(workspace_id: str, run_id: str) -> list[dict[str, Any]]:
+    validate_id(workspace_id, "workspace id")
+    validate_id(run_id, "run id")
     base = paths.run_dir(workspace_id, run_id)
     return [
         {"name": p.name, "path": str(p.relative_to(base)), "size": p.stat().st_size}
@@ -189,6 +336,8 @@ def list_artifacts(workspace_id: str, run_id: str) -> list[dict[str, Any]]:
 
 
 def get_run_manifest(workspace_id: str, run_id: str) -> dict[str, Any] | None:
+    validate_id(workspace_id, "workspace id")
+    validate_id(run_id, "run id")
     run_folder = paths.workspace_runs_dir(workspace_id) / run_id
     manifest_file = run_folder / "manifest.json"
     if manifest_file.exists():
@@ -209,6 +358,8 @@ def get_run_manifest(workspace_id: str, run_id: str) -> dict[str, Any] | None:
 
 
 def branch_from_run(workspace_id: str, run_id: str) -> dict[str, Any]:
+    validate_id(workspace_id, "workspace id")
+    validate_id(run_id, "run id")
     manifest = get_run_manifest(workspace_id, run_id) or {}
     art_list = list_artifacts(workspace_id, run_id)
     base = paths.run_dir(workspace_id, run_id)
@@ -225,6 +376,8 @@ def branch_from_run(workspace_id: str, run_id: str) -> dict[str, Any]:
 
 
 def get_run_logs(workspace_id: str, run_id: str) -> str:
+    validate_id(workspace_id, "workspace id")
+    validate_id(run_id, "run id")
     run_folder = paths.workspace_runs_dir(workspace_id) / run_id
     art_folder = paths.run_dir(workspace_id, run_id)
     candidates = ["execution.log", "output.log", "stdout.log"]
@@ -237,6 +390,8 @@ def get_run_logs(workspace_id: str, run_id: str) -> str:
 
 
 def artifact_path(workspace_id: str, run_id: str, artifact_name: str) -> Path | None:
+    validate_id(workspace_id, "workspace id")
+    validate_id(run_id, "run id")
     base = paths.run_dir(workspace_id, run_id).resolve()
     target = (base / artifact_name).resolve()
     if base not in target.parents or not target.is_file():
@@ -245,6 +400,8 @@ def artifact_path(workspace_id: str, run_id: str, artifact_name: str) -> Path | 
 
 
 def delete_artifact(workspace_id: str, run_id: str, artifact_name: str) -> bool:
+    validate_id(workspace_id, "workspace id")
+    validate_id(run_id, "run id")
     target = artifact_path(workspace_id, run_id, artifact_name)
     if target is None:
         return False
@@ -259,6 +416,7 @@ def delete_artifact(workspace_id: str, run_id: str, artifact_name: str) -> bool:
 
 def delete_workspace_media_file(workspace_id: str, filename: str) -> bool:
     """Deletes a file by name across the workspace's runs and media directory."""
+    validate_id(workspace_id, "workspace id")
     safe_name = Path(filename).name  # strip dirs, "*" becomes "*"
     if not safe_name or safe_name in (".", "..") or any(c in safe_name for c in "*?[]!"):
         # reject globs/traversal; only exact filename
@@ -283,12 +441,15 @@ def delete_workspace_media_file(workspace_id: str, filename: str) -> bool:
 
 
 def trim_artifact(workspace_id: str, run_id: str, artifact_name: str, regions: list[dict[str, Any]]) -> list[str] | None:
+    validate_id(workspace_id, "workspace id")
+    validate_id(run_id, "run id")
     src = artifact_path(workspace_id, run_id, artifact_name)
     if src is None:
         return None
     dest = paths.run_dir(workspace_id, run_id)
     src_path = Path(src)
     produced: list[str] = []
+    errors: list[str] = []
     for i, region in enumerate(regions):
         start = region.get("start", 0)
         end = region.get("end", 0)
@@ -300,9 +461,13 @@ def trim_artifact(workspace_id: str, run_id: str, artifact_name: str, regions: l
                 capture_output=True,
                 env={**os.environ, **env_for("trimmer")},
             )
-        except Exception:
+        except Exception as exc:
+            errors.append(str(exc))
             continue
         produced.append(out.name)
+    if not produced and errors and regions:
+        # Never fail silently: surface the underlying ffmpeg error.
+        raise RuntimeError(f"Trim failed for all {len(regions)} region(s): {errors[0]}")
     return produced
 
 
@@ -325,9 +490,7 @@ def _categorize_file(name: str) -> str:
 
 def list_workspace_media(workspace_id: str) -> dict[str, Any]:
     """Return all media files in a workspace categorized by kind and grouped into media packages."""
-    ws_root = paths.workspace_root(workspace_id)
     runs_dir = paths.workspace_runs_dir(workspace_id)
-    media_dir = paths.workspace_media_dir(workspace_id)
 
     files_by_category: dict[str, list[dict[str, Any]]] = {
         "video": [],
@@ -340,9 +503,8 @@ def list_workspace_media(workspace_id: str) -> dict[str, Any]:
     }
     all_files: list[dict[str, Any]] = []
     seen_paths: set[Path] = set()
-    seen_names: dict[str, dict[str, Any]] = {}
 
-    # 1. Scan runs artifacts — dedup by resolved path AND by filename (keep newest)
+    # 1. Scan runs artifacts — dedup by resolved path (keep every distinct file)
     if runs_dir.exists():
         for r_dir in sorted(runs_dir.iterdir(), key=lambda d: d.stat().st_mtime, reverse=True):
             if not r_dir.is_dir():
@@ -376,7 +538,6 @@ def list_workspace_media(workspace_id: str) -> dict[str, Any]:
                 if resolved in seen_paths:
                     continue
                 seen_paths.add(resolved)
-                lower_name = f.name.lower()
                 cat = _categorize_file(f.name)
                 f_item = {
                     "name": f.name,
@@ -391,7 +552,6 @@ def list_workspace_media(workspace_id: str) -> dict[str, Any]:
                     "preview_url": f"/api/workspaces/{workspace_id}/runs/{run_id}/artifacts/{quote(f.relative_to(target_dir).as_posix(), safe='/')}/preview",
                     "download_url": f"/api/workspaces/{workspace_id}/runs/{run_id}/artifacts/{quote(f.relative_to(target_dir).as_posix(), safe='/')}/download",
                 }
-                seen_names[lower_name] = f_item
                 files_by_category[cat].append(f_item)
                 all_files.append(f_item)
 
@@ -568,7 +728,10 @@ def mux_subtitles_to_video(
             str(out_path),
         ]
 
-    proc = subprocess.run(cmd, capture_output=True, text=True, env={**os.environ, **env_for("subtitle.translate.srt")})
+    # ffmpeg is a managed dependency of the media tools (see deps_map.py);
+    # use the trimmer/audio_processor env so muxing finds it even when ffmpeg
+    # is not on the system PATH.
+    proc = subprocess.run(cmd, capture_output=True, text=True, env={**os.environ, **env_for("trimmer")})
     if proc.returncode != 0 or not out_path.exists():
         raise RuntimeError(f"FFmpeg muxing failed: {proc.stderr[:400]}")
 
@@ -607,6 +770,8 @@ def mux_subtitles_to_video(
 
 
 def delete_run(workspace_id: str, run_id: str) -> bool:
+    validate_id(workspace_id, "workspace id")
+    validate_id(run_id, "run id")
     run_path = paths.workspace_root(workspace_id) / "runs" / run_id
     if not run_path.exists():
         return False
@@ -614,13 +779,18 @@ def delete_run(workspace_id: str, run_id: str) -> bool:
 
     meta_path = paths.workspace_root(workspace_id) / "meta.json"
     if meta_path.exists():
-        meta = json.loads(meta_path.read_text())
-        meta["runs"] = [r for r in meta.get("runs", []) if r.get("id") != run_id]
-        meta_path.write_text(json.dumps(meta, indent=2))
+        try:
+            meta = json.loads(meta_path.read_text())
+            if isinstance(meta, dict):
+                meta["runs"] = [r for r in meta.get("runs", []) if not (isinstance(r, dict) and r.get("id") == run_id)]
+                _atomic_write_json(meta_path, meta)
+        except Exception:
+            pass
     return True
 
 
 def gc_runs(workspace_id: str, older_than_days: int = 30, keep_starred: bool = True, dry_run: bool = True) -> dict[str, Any]:
+    validate_id(workspace_id, "workspace id")
     runs = list_runs(workspace_id)
     cutoff = time.time() - older_than_days * 86400
     candidates = [r["id"] for r in runs
@@ -637,6 +807,7 @@ def gc_runs(workspace_id: str, older_than_days: int = 30, keep_starred: bool = T
 
 
 def delete_workspace(workspace_id: str) -> bool:
+    validate_id(workspace_id, "workspace id")
     root = paths.workspace_root(workspace_id)
     if not root.exists():
         return False
@@ -645,6 +816,7 @@ def delete_workspace(workspace_id: str) -> bool:
 
 
 def export_workspace_zip(workspace_id: str) -> Path:
+    validate_id(workspace_id, "workspace id")
     root = paths.workspace_root(workspace_id)
     runs_dir = root / "runs"
     fd, tmp = tempfile.mkstemp(suffix=".zip", prefix=f"{workspace_id}-")
@@ -658,6 +830,8 @@ def export_workspace_zip(workspace_id: str) -> Path:
 
 def export_pipeline_run_zip(workspace_id: str, pipeline_run_id: str) -> Path | None:
     """Zip only the artifacts for a single pipeline_run_id. Returns temp zip path or None if not found."""
+    validate_id(workspace_id, "workspace id")
+    validate_id(pipeline_run_id, "pipeline run id")
     runs = list_pipeline_runs(workspace_id)
     target = next((g for g in runs if g["pipeline_run_id"] == pipeline_run_id), None)
     if not target:

@@ -98,8 +98,20 @@ def reserve_pipeline(workspace_id: str):
     ACTIVE_ROUTE_PIPELINES.add(workspace_id)
 
 
+def _safe_id(value: str, kind: str) -> str:
+    """Validate filesystem-derived ids at the API boundary so a crafted id
+    (e.g. "..") can never traverse outside the workspaces directory."""
+    from app.workspaces import validate_id
+
+    try:
+        return validate_id(value, kind)
+    except ValueError:
+        raise HTTPException(status_code=400, detail=public_error("INVALID_ID", f"Invalid {kind}."))
+
+
 @app.get("/api/workspaces/{workspace_id}/pipeline/status")
 async def pipeline_status(workspace_id: str):
+    workspace_id = _safe_id(workspace_id, "workspace id")
     return {"active": workspace_id in ACTIVE_ROUTE_PIPELINES or workspace_id in ACTIVE_PIPELINE_EVENTS}
 
 
@@ -156,11 +168,14 @@ async def get_workspaces():
 
 @app.get("/api/workspaces/{workspace_id}")
 async def get_workspace(workspace_id: str):
+    workspace_id = _safe_id(workspace_id, "workspace id")
     return {"id": workspace_id, "path": str(workspace_root(workspace_id))}
 
 
 @app.get("/api/workspaces/{workspace_id}/runs/{run_id}/artifacts")
 async def list_artifacts(workspace_id: str, run_id: str):
+    workspace_id = _safe_id(workspace_id, "workspace id")
+    run_id = _safe_id(run_id, "run id")
     files = list_ws_artifacts(workspace_id, run_id)
     return {"run_id": run_id, "artifacts": files}
 
@@ -348,6 +363,7 @@ async def upload_file(request: Request):
 
 @app.post("/api/workspaces/{workspace_id}/pipeline/validate")
 async def validate_pipeline(workspace_id: str, payload: dict):
+    workspace_id = _safe_id(workspace_id, "workspace id")
     if "nodes" in payload:
         try:
             spec = DAGPipelineSpec(**payload)
@@ -364,6 +380,7 @@ async def validate_pipeline(workspace_id: str, payload: dict):
 
 @app.post("/api/workspaces/{workspace_id}/pipeline/run")
 async def run_workspace_pipeline(workspace_id: str, payload: dict):
+    workspace_id = _safe_id(workspace_id, "workspace id")
     reserve_pipeline(workspace_id)
     try:
         if "nodes" in payload:
@@ -383,6 +400,7 @@ async def run_workspace_pipeline(workspace_id: str, payload: dict):
 
 @app.post("/api/workspaces/{workspace_id}/pipeline/run-stream")
 async def run_workspace_pipeline_stream(workspace_id: str, payload: dict):
+    workspace_id = _safe_id(workspace_id, "workspace id")
     """Executes DAG pipeline and streams node lifecycle events via Server-Sent Events (SSE)."""
     if "nodes" not in payload:
         raise HTTPException(status_code=400, detail="'nodes' specification required for streaming pipeline")
@@ -452,6 +470,7 @@ async def run_workspace_pipeline_stream(workspace_id: str, payload: dict):
 
 @app.post("/api/workspaces/{workspace_id}/pipeline/check-existing")
 async def check_pipeline_existing(workspace_id: str, payload: dict):
+    workspace_id = _safe_id(workspace_id, "workspace id")
     """Inspects pipeline nodes to detect if any inputs or derived artifacts already exist in this workspace."""
     nodes = payload.get("nodes", [])
     params_by_node = payload.get("params_by_node", {})
@@ -460,6 +479,7 @@ async def check_pipeline_existing(workspace_id: str, payload: dict):
 
 @app.post("/api/workspaces/{workspace_id}/pipeline/stop")
 async def stop_pipeline_route(workspace_id: str):
+    workspace_id = _safe_id(workspace_id, "workspace id")
     """Stops and cancels the currently running DAG pipeline in this workspace."""
     stopped = stop_dag_pipeline(workspace_id)
     return {"stopped": stopped}
@@ -467,6 +487,7 @@ async def stop_pipeline_route(workspace_id: str):
 
 @app.post("/api/workspaces/{workspace_id}/pipeline/resolve-url")
 async def resolve_pipeline_url(workspace_id: str, payload: dict):
+    workspace_id = _safe_id(workspace_id, "workspace id")
     """Pre-run URL check: validate syntax and fetch title/duration metadata without downloading."""
     from app.tools.downloader import resolve_media_url
 
@@ -480,56 +501,75 @@ async def resolve_pipeline_url(workspace_id: str, payload: dict):
 
 @app.get("/api/workspaces/{workspace_id}/canvas")
 async def get_workspace_canvas_route(workspace_id: str):
+    workspace_id = _safe_id(workspace_id, "workspace id")
     """Get persisted canvas nodes, edges, positions and params for this workspace session."""
     return get_workspace_canvas(workspace_id)
 
 
 @app.put("/api/workspaces/{workspace_id}/canvas")
 async def save_workspace_canvas_route(workspace_id: str, payload: dict):
+    workspace_id = _safe_id(workspace_id, "workspace id")
     """Persist the current canvas state (nodes, edges, parameters, viewport) for this workspace."""
     return save_workspace_canvas(workspace_id, payload)
 
 
 @app.post("/api/workspaces/{workspace_id}/canvas/reset")
 async def reset_workspace_canvas_route(workspace_id: str):
+    workspace_id = _safe_id(workspace_id, "workspace id")
     """Reset the canvas state for this workspace session."""
     return reset_workspace_canvas(workspace_id)
 
 
 @app.get("/api/workspaces/{workspace_id}/templates")
 async def get_templates(workspace_id: str, starters: bool = False):
-    return {"templates": list_templates(workspace_id, include_starters=starters)}
+    workspace_id = _safe_id(workspace_id, "workspace id")
+    return list_templates(workspace_id, include_starters=starters)
 
 
 @app.post("/api/workspaces/{workspace_id}/templates")
 async def create_template(workspace_id: str, payload: dict):
+    workspace_id = _safe_id(workspace_id, "workspace id")
     name = payload.get("name", "template")
     chain = payload.get("chain", [])
-    return save_template(workspace_id, name, chain)
+    default_params = payload.get("default_params")
+    return save_template(workspace_id, name, chain, default_params if isinstance(default_params, dict) else None)
 
 
 @app.delete("/api/workspaces/{workspace_id}/templates/{template_name}")
 async def remove_template(workspace_id: str, template_name: str):
+    workspace_id = _safe_id(workspace_id, "workspace id")
     return {"ok": delete_template(workspace_id, template_name)}
+
+
+@app.post("/api/workspaces/{workspace_id}/repair")
+async def repair_workspace_route(workspace_id: str):
+    """Rewrite a corrupt or malformed workspace meta.json with normalized defaults."""
+    workspace_id = _safe_id(workspace_id, "workspace id")
+    from app.workspaces import repair_workspace_meta
+    return repair_workspace_meta(workspace_id)
 
 
 @app.get("/api/workspaces/{workspace_id}/runs")
 async def get_runs(workspace_id: str):
+    workspace_id = _safe_id(workspace_id, "workspace id")
     return {"runs": list_runs(workspace_id)}
 
 
 @app.get("/api/workspaces/{workspace_id}/pipeline-runs")
 async def get_pipeline_runs(workspace_id: str):
+    workspace_id = _safe_id(workspace_id, "workspace id")
     return {"pipeline_runs": list_pipeline_runs(workspace_id)}
 
 
 @app.get("/api/workspaces/{workspace_id}/media")
 async def get_workspace_media_route(workspace_id: str):
+    workspace_id = _safe_id(workspace_id, "workspace id")
     return list_workspace_media(workspace_id)
 
 
 @app.post("/api/workspaces/{workspace_id}/mux-subtitles")
 async def mux_subtitles_route(workspace_id: str, payload: dict):
+    workspace_id = _safe_id(workspace_id, "workspace id")
     video_path = payload.get("video_path")
     subtitle_path = payload.get("subtitle_path")
     if not video_path or not subtitle_path:
@@ -545,6 +585,8 @@ async def mux_subtitles_route(workspace_id: str, payload: dict):
 
 @app.get("/api/workspaces/{workspace_id}/runs/{run_id}/manifest")
 async def get_run_manifest_route(workspace_id: str, run_id: str):
+    workspace_id = _safe_id(workspace_id, "workspace id")
+    run_id = _safe_id(run_id, "run id")
     manifest = get_run_manifest(workspace_id, run_id)
     if manifest is None:
         raise HTTPException(status_code=404, detail="Run manifest not found")
@@ -553,11 +595,15 @@ async def get_run_manifest_route(workspace_id: str, run_id: str):
 
 @app.get("/api/workspaces/{workspace_id}/runs/{run_id}/logs")
 async def get_run_logs_route(workspace_id: str, run_id: str):
+    workspace_id = _safe_id(workspace_id, "workspace id")
+    run_id = _safe_id(run_id, "run id")
     return {"logs": get_run_logs(workspace_id, run_id)}
 
 
 @app.post("/api/workspaces/{workspace_id}/runs/{run_id}/branch")
 async def branch_run_route(workspace_id: str, run_id: str):
+    workspace_id = _safe_id(workspace_id, "workspace id")
+    run_id = _safe_id(run_id, "run id")
     if get_run_manifest(workspace_id, run_id) is None:
         raise HTTPException(status_code=404, detail=public_error("RUN_NOT_FOUND", "Run not found."))
     return branch_from_run(workspace_id, run_id)
@@ -565,6 +611,8 @@ async def branch_run_route(workspace_id: str, run_id: str):
 
 @app.get("/api/workspaces/{workspace_id}/runs/{run_id}/artifacts/{artifact_name:path}/preview")
 async def preview_artifact(workspace_id: str, run_id: str, artifact_name: str):
+    workspace_id = _safe_id(workspace_id, "workspace id")
+    run_id = _safe_id(run_id, "run id")
     target = artifact_path(workspace_id, run_id, artifact_name)
     if target is None:
         raise HTTPException(status_code=404, detail=public_error("ARTIFACT_NOT_FOUND", "Requested resource not found."))
@@ -573,6 +621,8 @@ async def preview_artifact(workspace_id: str, run_id: str, artifact_name: str):
 
 @app.get("/api/workspaces/{workspace_id}/runs/{run_id}/artifacts/{artifact_name:path}/download")
 async def download_artifact(workspace_id: str, run_id: str, artifact_name: str):
+    workspace_id = _safe_id(workspace_id, "workspace id")
+    run_id = _safe_id(run_id, "run id")
     target = artifact_path(workspace_id, run_id, artifact_name)
     if target is None:
         raise HTTPException(status_code=404, detail=public_error("ARTIFACT_NOT_FOUND", "Requested resource not found."))
@@ -581,11 +631,14 @@ async def download_artifact(workspace_id: str, run_id: str, artifact_name: str):
 
 @app.delete("/api/workspaces/{workspace_id}/runs/{run_id}/artifacts/{artifact_name:path}")
 async def delete_artifact_route(workspace_id: str, run_id: str, artifact_name: str):
+    workspace_id = _safe_id(workspace_id, "workspace id")
+    run_id = _safe_id(run_id, "run id")
     return {"deleted": delete_artifact(workspace_id, run_id, artifact_name)}
 
 
 @app.delete("/api/workspaces/{workspace_id}/media/{filename}")
 async def delete_workspace_media_route(workspace_id: str, filename: str):
+    workspace_id = _safe_id(workspace_id, "workspace id")
     """Deletes a media item and its corresponding symlinks/artifacts across the workspace."""
     try:
         return {"deleted": delete_workspace_media_file(workspace_id, filename)}
@@ -595,8 +648,13 @@ async def delete_workspace_media_route(workspace_id: str, filename: str):
 
 @app.post("/api/workspaces/{workspace_id}/runs/{run_id}/artifacts/{artifact_name:path}/trim")
 async def trim_artifact_route(workspace_id: str, run_id: str, artifact_name: str, payload: dict):
+    workspace_id = _safe_id(workspace_id, "workspace id")
+    run_id = _safe_id(run_id, "run id")
     regions = payload.get("regions", [])
-    produced = trim_artifact(workspace_id, run_id, artifact_name, regions)
+    try:
+        produced = trim_artifact(workspace_id, run_id, artifact_name, regions)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=public_error("TRIM_FAILED", str(exc)))
     if produced is None:
         raise HTTPException(status_code=404, detail=public_error("ARTIFACT_NOT_FOUND", "Requested resource not found."))
     return {"artifacts": produced}
@@ -604,17 +662,23 @@ async def trim_artifact_route(workspace_id: str, run_id: str, artifact_name: str
 
 @app.delete("/api/workspaces/{workspace_id}/runs/{run_id}")
 async def remove_run(workspace_id: str, run_id: str):
+    workspace_id = _safe_id(workspace_id, "workspace id")
+    run_id = _safe_id(run_id, "run id")
     return {"deleted": delete_run(workspace_id, run_id)}
 
 
 @app.get("/api/workspaces/{workspace_id}/export")
 async def export_workspace(workspace_id: str):
+    workspace_id = _safe_id(workspace_id, "workspace id")
     zip_path = export_workspace_zip(workspace_id)
     return FileResponse(zip_path, filename=f"{workspace_id}-artifacts.zip", media_type="application/zip")
 
 
 @app.get("/api/workspaces/{workspace_id}/pipeline_runs/{pipeline_run_id}/download")
 async def download_pipeline_run(workspace_id: str, pipeline_run_id: str):
+    workspace_id = _safe_id(workspace_id, "workspace id")
+    run_id = _safe_id(run_id, "run id")
+    pipeline_run_id = _safe_id(pipeline_run_id, "pipeline run id")
     from app.workspaces import export_pipeline_run_zip
     zip_path = export_pipeline_run_zip(workspace_id, pipeline_run_id)
     if not zip_path or not zip_path.exists():
@@ -624,6 +688,7 @@ async def download_pipeline_run(workspace_id: str, pipeline_run_id: str):
 
 @app.delete("/api/workspaces/{workspace_id}")
 async def remove_workspace(workspace_id: str):
+    workspace_id = _safe_id(workspace_id, "workspace id")
     return {"deleted": delete_workspace(workspace_id)}
 
 
