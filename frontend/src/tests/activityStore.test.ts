@@ -67,3 +67,32 @@ test('activity coordinator shares one stream and tracks the current status', asy
     globalThis.EventSource = original
   }
 })
+
+test('reconnecting survives a refresh and stale progress cannot resurrect a terminal task', async () => {
+  const { ActivityStreamCoordinator } = await import('../lib/activityStore.ts')
+  const original = globalThis.EventSource
+  let source!: FakeSource
+  class FakeSource {
+    onmessage: ((event: MessageEvent) => void) | null = null
+    onerror: (() => void) | null = null
+    constructor(_url: string) { source = this }
+    close() {}
+    send(message: object) { this.onmessage?.({ data: JSON.stringify(message) } as MessageEvent) }
+  }
+  globalThis.EventSource = FakeSource as unknown as typeof EventSource
+  const coordinator = new ActivityStreamCoordinator()
+  try {
+    coordinator.setTasks([{ id: 'reconnect', status: 'running', progress: {} }])
+    source.onerror?.()
+    coordinator.setTasks([{ id: 'reconnect', status: 'running', progress: {} }])
+    assert.equal(coordinator.getTasks()[0].reconnecting, true)
+    source.send({ status: 'running', cancelling: true, progress: {} })
+    assert.equal(coordinator.getTasks()[0].reconnecting, false)
+    assert.equal(coordinator.getTasks()[0].cancelling, true)
+    coordinator.setTasks([{ id: 'reconnect', status: 'cancelled', progress: {} }])
+    source.send({ status: 'running', progress: { percent: 80 } })
+    assert.equal(coordinator.getTasks()[0].status, 'cancelled')
+    coordinator.setTasks([{ id: 'reconnect', status: 'running', progress: {} }])
+    assert.equal(coordinator.getTasks()[0].status, 'cancelled')
+  } finally { coordinator.destroy(); globalThis.EventSource = original }
+})

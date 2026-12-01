@@ -186,7 +186,12 @@ async def get_downloader_media_info(url: str):
     from app.tools.downloader import resolve_media_url
     info = await asyncio.to_thread(resolve_media_url, clean_url)
     if not info.get("ok"):
-        raise HTTPException(status_code=502, detail=public_error("PREVIEW_UNAVAILABLE", "Could not inspect this URL. Check the link and yt-dlp, then try again."))
+        code = info.get("error_code") or "PREVIEW_UNAVAILABLE"
+        message = {"DEPENDENCY_UNAVAILABLE": "yt-dlp is not installed. Install the dependency and try again.",
+                   "INVALID_URL": "Enter a valid HTTP or HTTPS URL.",
+                   "PREVIEW_TIMEOUT": "Inspection timed out. Check the connection and try again."}.get(code,
+                       "Could not inspect this URL. Check the link, access permissions and connection, then try again.")
+        raise HTTPException(status_code=400 if code == "INVALID_URL" else 502, detail=public_error(code, message))
     return {
         "title": info.get("title"), "author_name": info.get("uploader"),
         "thumbnail_url": info.get("thumbnail"), "duration": info.get("duration_seconds"),
@@ -668,16 +673,18 @@ async def stream_download(task_id: str):
         last_sequence = 0
         last_status = None
         while True:
-            if task.status != last_status and task.status not in ("completed", "failed", "cancelled", "interrupted"):
-                last_status = task.status
-                yield f"data: {json.dumps({'version': 1, 'id': task.id, 'status': task.status, 'progress': task.progress_queue.latest})}\n\n"
+            cancelling = task.status == "running" and task.cancel_event.is_set()
+            state = (task.status, cancelling)
+            if state != last_status and task.status not in ("completed", "failed", "cancelled", "interrupted"):
+                last_status = state
+                yield f"data: {json.dumps({'version': 1, 'id': task.id, 'status': task.status, 'cancelling': cancelling, 'progress': task.progress_queue.latest})}\n\n"
             for sequence, msg in task.progress_queue.snapshot():
                 if sequence <= last_sequence:
                     continue
                 last_sequence = sequence
                 # Only the manager can declare the final state.
                 if msg.get("status") not in ("completed", "failed", "cancelled", "interrupted"):
-                    update = {**msg, "version": 1, "id": task.id, "sequence": sequence, "status": "running", "progress": msg}
+                    update = {**msg, "version": 1, "id": task.id, "sequence": sequence, "status": "running", "cancelling": cancelling, "progress": msg}
                     yield f"data: {json.dumps(update)}\n\n"
             if task.status in ("completed", "failed", "cancelled", "interrupted"):
                 yield f"data: {json.dumps({'version': 1, 'id': task.id, 'status': task.status, 'error': task.error, 'progress': task.progress_queue.latest, 'result': task.result, 'completed_at': task.completed_at})}\n\n"

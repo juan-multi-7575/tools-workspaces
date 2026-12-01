@@ -423,7 +423,7 @@ test('a schema-declared required field renders as required on the control itself
       onChange={noop}
     />,
   )
-  assert.match(html, /<input type="text" required="" aria-required="true"/, 'the control carries both the native and the ARIA spelling')
+  assert.match(html, /<input[^>]*type="text" required="" aria-required="true"/, 'the control carries both the native and the ARIA spelling')
   // A field nobody has been in yet stays quiet: an unvisited form must not
   // shout at someone who has not typed anything.
   assert.doesNotMatch(html, /aria-invalid/, 'a touched-else error is not announced on mount')

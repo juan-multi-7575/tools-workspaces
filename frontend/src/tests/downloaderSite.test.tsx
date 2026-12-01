@@ -61,7 +61,7 @@ test('workspace retains probe facts and continues from the probed URL into optio
   assert.match(html, /Publisher/)
   assert.match(html, /34 sec/)
   assert.match(html, /Continue with this item/)
-  assert.match(SITE_SOURCE, /enqueueDownload\(submittedParams\)/, 'the options form is sent to the real queue API')
+  assert.match(SITE_SOURCE, /enqueueDownload\(\{ \.\.\.submittedParams, _display_title:/, 'the options form is sent to the real queue API')
   assert.match(SITE_SOURCE, /flowStep === 'review'[\s\S]*DownloaderReviewStage/, 'the metadata review is its own screen')
   assert.match(SITE_SOURCE, /Continue to output/, 'the review step has a deliberate continue action')
   assert.match(SITE_SOURCE, /flowStep === 'output'[\s\S]*DownloaderOutputStage/, 'output controls wait for the continue action')
@@ -143,7 +143,7 @@ test('starting a new draft uses defaults while accepted-source clearing retains 
   assert.match(SITE_SOURCE, /setParams\(paramsAfterEnqueue\(schema\)\)/)
   assert.match(SITE_SOURCE, /enqueueGuard\.current/)
   assert.match(SITE_SOURCE, /enqueuePending/)
-  assert.match(SITE_SOURCE, /disabled=\{!url\.trim\(\) \|\| enqueuePending\}/)
+  assert.match(SITE_SOURCE, /disabled=\{!url\.trim\(\) \|\| enqueuePending \|\| !ready \|\| formatConflict\}/)
   assert.match(SITE_SOURCE, /const submittedRevision = draftRevision\.current/)
   assert.match(SITE_SOURCE, /if \(shouldResetDraftAfterEnqueue\(draftRevision\.current, submittedRevision\)\)/)
   assert.match(SITE_SOURCE, /persistSubmittedParams\(window\.sessionStorage/)
@@ -194,7 +194,7 @@ test('the guided flow binds one hand-built URL and all other manifest keys throu
   assert.match(SITE_SOURCE, /In progress/)
   assert.match(SITE_SOURCE, /Needs attention/)
   assert.match(SITE_SOURCE, /view === 'utilities'/)
-  assert.match(SITE_SOURCE, /Object\.fromEntries\(Object\.entries\(schema\)\.filter\(\(\[key\]\) => key !== 'url' && key !== 'download_mode' && !Object\.hasOwn\(commonSchema, key\)\)\)/)
+  assert.match(SITE_SOURCE, /key !== 'format_id'/)
 })
 
 test('the hosted utility catalogue contains all four independent helper manifests', () => {
@@ -240,7 +240,7 @@ test('completed downloads with unknown percentage omit the indeterminate progres
   const html = renderTask({}, 'completed')
   assert.doesNotMatch(html, /role="progressbar"/)
   assert.doesNotMatch(html, /dl-progress__indeterminate|data-indeterminate/)
-  assert.match(html, /No byte progress reported/)
+  assert.match(html, /Completed/)
 })
 
 test('download progress renders backend percentage when present, with supplied bytes', () => {
@@ -274,7 +274,7 @@ test('missing persisted task parameters do not falsely mark completed artifacts 
   const taskWithOutput = { ...task, params: submitted }
   assert.equal(taskIsStale(taskWithOutput, paramsAfterAcceptedSource(submitted), MANIFEST.parameters_schema, submitted), false,
     'clearing the source after enqueue leaves output settings as the non-stale baseline')
-  assert.match(SITE_SOURCE, /submittedParamsByTask\[task\.id\]/)
+  assert.doesNotMatch(SITE_SOURCE, /stale=\{taskIsStale\(task/ , 'history should not be compared to an unrelated draft')
 })
 
 test('inspection presents exact source formats and unverified fallback is explicit', () => {

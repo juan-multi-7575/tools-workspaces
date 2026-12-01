@@ -9,7 +9,7 @@ import {
   Search,
   Check,
 } from 'lucide-react'
-import { api, type DownloadTask } from '../../lib/api'
+import { api, errorMessage, type DownloadTask } from '../../lib/api'
 import { useEscapeToClose } from '../../hooks/useEscapeToClose'
 import {
   artifactsStore,
@@ -82,10 +82,11 @@ export default function ActivitySidebar({
 
   const handleCancelDownload = async (taskId: string) => {
     try {
-      await api.cancelDownload(taskId)
-      activityStreamCoordinator.loadTasks()
-    } catch {
-      // Ignore error
+      const result = await api.cancelDownload(taskId)
+      setClearNotice(result.cancelled ? null : 'This download could not be cancelled; it may have already finished.')
+      await activityStreamCoordinator.loadTasks()
+    } catch (error) {
+      setClearNotice(`Could not cancel: ${errorMessage(error)}`)
     }
   }
 
@@ -93,9 +94,14 @@ export default function ActivitySidebar({
     try {
       await api.removeDownload(taskId)
       activityStreamCoordinator.loadTasks()
-    } catch {
-      // Ignore error
+    } catch (error) {
+      setClearNotice(`Could not remove: ${errorMessage(error)}`)
     }
+  }
+
+  const handleRetryDownload = async (taskId: string) => {
+    try { await api.retryDownload(taskId); await activityStreamCoordinator.loadTasks() }
+    catch (error) { setClearNotice(`Could not retry: ${errorMessage(error)}`) }
   }
 
   const handleClearDownloads = async () => {
@@ -336,7 +342,7 @@ export default function ActivitySidebar({
 
             {/* Notice Toast */}
             {clearNotice && (
-              <div className="mx-5 mt-2 rounded-lg border border-brand-sage bg-brand-cream-dark p-2 text-center font-mono text-xs text-brand-espresso flex items-center justify-center gap-1.5">
+              <div role="status" className="mx-5 mt-2 rounded-lg border border-brand-sage bg-brand-cream-dark p-2 text-center font-mono text-xs text-brand-espresso flex items-center justify-center gap-1.5">
                 <Check className="size-3 text-brand-caramel" />
                 {clearNotice}
               </div>
@@ -391,6 +397,7 @@ export default function ActivitySidebar({
                   filterQuery={filterQuery}
                   onCancel={handleCancelDownload}
                   onRemove={handleRemoveDownload}
+                  onRetry={handleRetryDownload}
                   onPlayMedia={onOpenAudioPlayer}
                   onBrowseFiles={() => setActiveTab('artifacts')}
                 />

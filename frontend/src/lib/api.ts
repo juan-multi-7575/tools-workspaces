@@ -96,6 +96,9 @@ export interface DownloadTask {
     [key: string]: unknown
   }
   retryable?: boolean
+  display_title?: string | null
+  cancelling?: boolean
+  reconnecting?: boolean
   result?: {
     status?: string
     artifacts?: { name: string; path: string; kind?: string }[]

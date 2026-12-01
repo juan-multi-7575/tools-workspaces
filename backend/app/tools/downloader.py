@@ -145,14 +145,17 @@ def build_ydl_opts(params: dict, outtmpl: str) -> dict:
     elif mode == "video_only":
         preset = params.get("format_preset", "best")
         if preset == "best":
-            opts["format"] = "bestvideo/best"
+            opts["format"] = "bestvideo"
         elif preset in ("4k", "1440p", "1080p", "720p", "480p", "360p"):
             res = preset.replace("4k", "2160").replace("1440p", "1440").replace("p", "")
-            opts["format"] = f"bestvideo[height<={res}]/best[height<={res}]"
-        elif preset in FORMAT_PRESETS:
-            opts["format"] = FORMAT_PRESETS[preset]
+            opts["format"] = f"bestvideo[height<={res}]"
+        elif preset in ("h264", "vp9", "av1"):
+            codec = {"h264": "avc1", "vp9": "vp9", "av1": "av01"}[preset]
+            opts["format"] = f"bestvideo[vcodec^={codec}]"
         elif params.get("format"):
             opts["format"] = params["format"]
+        else:
+            opts["format"] = "bestvideo"
     else:
         preset = params.get("format_preset") or "best"
         if preset and preset in FORMAT_PRESETS:
@@ -280,9 +283,9 @@ def resolve_media_url(url: str, timeout: float = 30.0) -> dict[str, Any]:
     try:
         parts = urlparse((url or '').strip())
     except Exception:
-        return {"ok": False, "error": "Malformed URL."}
+        return {"ok": False, "error": "Malformed URL.", "error_code": "INVALID_URL"}
     if parts.scheme not in ("http", "https") or not parts.netloc:
-        return {"ok": False, "error": "URL must start with http:// or https://."}
+        return {"ok": False, "error": "URL must start with http:// or https://.", "error_code": "INVALID_URL"}
     cmd = [
         "yt-dlp",
         "--ignore-config",
@@ -300,7 +303,7 @@ def resolve_media_url(url: str, timeout: float = 30.0) -> dict[str, Any]:
     except FileNotFoundError:
         return {"ok": False, "error": "yt-dlp is not installed on the server.", "error_code": "DEPENDENCY_UNAVAILABLE"}
     except subprocess.TimeoutExpired:
-        return {"ok": False, "error": f"Timed out after {timeout:.0f}s waiting for metadata.", "error_code": "PREVIEW_UNAVAILABLE"}
+        return {"ok": False, "error": f"Timed out after {timeout:.0f}s waiting for metadata.", "error_code": "PREVIEW_TIMEOUT"}
     except Exception as exc:
         from app.errors import unexpected_error
         unexpected_error(exc)

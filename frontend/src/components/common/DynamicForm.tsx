@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useId, useMemo, useRef, useState, type CSSProperties } from 'react'
 import {
   Search,
   Eye,
@@ -101,6 +101,8 @@ export default function DynamicForm({
   /** Needed to know which parameters the backend actually rejects when empty. */
   toolId?: string
 }) {
+  const formId = useId()
+  const fieldId = (key: string) => `${formId}-${key}`
   const [search, setSearch] = useState('')
   const [showSecrets, setShowSecrets] = useState<Record<string, boolean>>({})
   const [activeTab, setActiveTab] = useState<string>('all')
@@ -147,7 +149,7 @@ export default function DynamicForm({
   const clearTouchedRequired = (key: string) =>
     setTouchedRequired((prev) => (prev[key] ? { ...prev, [key]: false } : prev))
 
-  const requiredErrorId = (key: string) => `required-${key}`
+  const requiredErrorId = (key: string) => `${fieldId(key)}-required`
 
   /** Whether the field is required, and whether it is empty *and* already faulted. */
   const requiredState = (key: string, rawField: unknown) => {
@@ -236,7 +238,7 @@ export default function DynamicForm({
       {/* ========================================================================= */}
       {urlKey && (
         <div data-param-key={urlKey} className="tool-panel relative rounded-2xl border-2 p-4 transition-all">          <div className="flex items-center justify-between mb-2">
-            <label className="flex items-center gap-2 text-xs font-bold">
+            <label htmlFor={fieldId(urlKey)} className="flex items-center gap-2 text-xs font-bold">
               <span className="tool-on-accent flex size-5 items-center justify-center rounded-md">
                 <Link2 className="size-3" />
               </span>
@@ -262,6 +264,7 @@ export default function DynamicForm({
           <div className="relative flex items-center gap-2">
             <input
               type="text"
+              id={fieldId(urlKey)}
               autoFocus
               value={String(value[urlKey] ?? '')}
               onChange={(e) => {
@@ -498,7 +501,7 @@ export default function DynamicForm({
             isFullWidth ? '@min-[26rem]:col-span-2' : ''
           }`}>
             <div className="flex items-center justify-between">
-              <label className="text-xs font-bold flex items-center gap-1.5">
+              <label id={`${fieldId(key)}-label`} htmlFor={fieldId(key)} className="text-xs font-bold flex items-center gap-1.5">
                 {field.title || key}
                 {required && <span className="tool-alert-ink">*</span>}
               </label>
@@ -525,6 +528,7 @@ export default function DynamicForm({
             {/* UNIVERSAL FILE PICKER: Drag & Drop + Click to Browse + Server Upload + Artifact Picker */}
               {isArtifactField ? (
                 <UniversalFileInput
+                  id={fieldId(key)}
                   value={val !== undefined ? String(val) : ''}
                   onChange={(p) => setField(key, p)}
                   placeholder={
@@ -537,6 +541,7 @@ export default function DynamicForm({
                 />
               ) : field.enum ? (
                 <select
+                  id={fieldId(key)}
                   value={String(val ?? field.default ?? '')}
                   onChange={(e) => setField(key, e.target.value || undefined)}
                   className="tool-well w-full rounded-xl px-3 py-2 text-xs font-mono font-medium"
@@ -553,18 +558,20 @@ export default function DynamicForm({
                 <div className="flex items-center gap-2 pt-1">
                   <input
                     type="checkbox"
-                    id={`field-${key}`}
+                    id={fieldId(key)}
+                    aria-labelledby={`${fieldId(key)}-label`}
                     checked={Boolean(val ?? field.default ?? false)}
                     onChange={(e) => setField(key, e.target.checked)}
                     className="tool-checkbox size-4 rounded cursor-pointer"
                   />
-                  <label htmlFor={`field-${key}`} className="text-xs font-semibold select-none cursor-pointer">
+                  <label htmlFor={fieldId(key)} className="text-xs font-semibold select-none cursor-pointer">
                     {Boolean(val ?? field.default ?? false) ? 'Enabled' : 'Disabled'}
                   </label>
                 </div>
               ) : field.widget === 'secret' ? (
                 <div className="relative">
                   <input
+                    id={fieldId(key)}
                     type={showSecrets[key] ? 'text' : 'password'}
                     value={String(val ?? '')}
                     onChange={(e) => setField(key, e.target.value)}
@@ -583,6 +590,7 @@ export default function DynamicForm({
               ) : field.widget === 'code' || field.widget === 'textarea' || key === 'code' || key === 'raw_args' ? (
                 <div className="relative">
                   <textarea
+                    id={fieldId(key)}
                     rows={key === 'raw_args' ? 2 : 4}
                     value={String(val ?? field.default ?? '')}
                     onChange={(e) => setField(key, e.target.value)}
@@ -596,6 +604,7 @@ export default function DynamicForm({
                 </div>
               ) : (
                 <input
+                  id={fieldId(key)}
                   type={type === 'number' || type === 'integer' ? 'number' : 'text'}
                   min={(type === 'number' || type === 'integer') && field.minimum !== undefined ? field.minimum : undefined}
                   max={(type === 'number' || type === 'integer') && field.maximum !== undefined ? field.maximum : undefined}

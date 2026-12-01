@@ -236,3 +236,41 @@ async def test_workspace_download_rejects_escape_and_symlinks(tmp_path):
                                                     run_id='r', params={'url': 'https://example.com/a'}))
         assert result.status == 'failed'
     assert not list(outside.iterdir())
+
+
+def test_display_title_recovery_and_sensitive_metadata_not_saved():
+    mgr = DownloadManager(); mgr.load()
+    safe = mgr.enqueue({'url': 'https://example.com/video', '_display_title': 'My clip https://example.com/?secret=abc'})
+    sensitive = mgr.enqueue({'url': 'https://example.com/video?token=secret', '_display_title': 'Private secret'})
+    assert safe.display_title == 'My clip [URL]'
+    assert '_display_title' not in safe.params
+    assert mgr.list_tasks()[0]['display_title'] == 'My clip [URL]'
+    assert 'Private secret' not in (paths.CONFIG / 'downloads.json').read_text()
+    recovered = DownloadManager(); recovered.load()
+    assert recovered.get(safe.id).display_title == 'My clip [URL]'
+    assert recovered.get(sensitive.id).display_title is None
+
+
+def test_cancelling_is_visible_in_task_list():
+    mgr = DownloadManager()
+    task = mgr.enqueue({'url': 'https://example.com/video'})
+    task.status = 'running'
+    assert mgr.cancel(task.id)
+    assert mgr.list_tasks()[0]['cancelling'] is True
+
+
+def test_specific_inspection_errors_are_public_without_raw_details(client, monkeypatch):
+    for code, status in [('INVALID_URL', 400), ('DEPENDENCY_UNAVAILABLE', 502), ('PREVIEW_TIMEOUT', 502)]:
+        monkeypatch.setattr('app.tools.downloader.resolve_media_url', lambda url: {'ok': False, 'error_code': code, 'error': 'secret'})
+        response = client.get('/api/tools/downloader/info', params={'url': 'https://example.com/video'})
+        assert response.status_code == status
+        assert response.json()['error']['code'] == code
+        assert 'secret' not in response.text
+
+
+def test_video_only_presets_never_fall_back_to_muxed_or_audio():
+    from app.tools.downloader import build_ydl_opts
+    for preset in ('best', '1080p', 'h264', 'vp9', 'av1', 'audio'):
+        selected = build_ydl_opts({'download_mode': 'video_only', 'format_preset': preset}, 'tmpl')['format']
+        assert selected.startswith('bestvideo')
+        assert '+bestaudio' not in selected and '/best' not in selected

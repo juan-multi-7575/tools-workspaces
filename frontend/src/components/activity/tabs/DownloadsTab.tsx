@@ -8,6 +8,7 @@ interface DownloadsTabProps {
   filterQuery: string
   onCancel: (id: string) => void
   onRemove: (id: string) => void
+  onRetry: (id: string) => void
   onPlayMedia?: (media: { name: string; path: string; kind?: string }) => void
   onBrowseFiles?: () => void
 }
@@ -17,15 +18,19 @@ export const DownloadsTab: React.FC<DownloadsTabProps> = ({
   filterQuery,
   onCancel,
   onRemove,
+  onRetry,
   onPlayMedia,
   onBrowseFiles,
 }) => {
   const [copiedPath, setCopiedPath] = useState<string | null>(null)
 
-  const copyToClipboard = (text: string) => {
-    navigator.clipboard.writeText(text).catch(() => {})
-    setCopiedPath(text)
-    setTimeout(() => setCopiedPath(null), 2000)
+  const [copyError, setCopyError] = useState<string | null>(null)
+  const copyToClipboard = async (text: string) => {
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopyError(null); setCopiedPath(text)
+      setTimeout(() => setCopiedPath(null), 2000)
+    } catch { setCopyError('Could not copy the path. Check clipboard permissions.') }
   }
 
   const filtered = tasks.filter((t) => {
@@ -33,6 +38,7 @@ export const DownloadsTab: React.FC<DownloadsTabProps> = ({
     const q = filterQuery.toLowerCase()
     return (
       t.id.toLowerCase().includes(q) ||
+      (t.display_title && t.display_title.toLowerCase().includes(q)) ||
       (t.params?.url && t.params.url.toLowerCase().includes(q)) ||
       (t.status && t.status.toLowerCase().includes(q))
     )
@@ -67,6 +73,7 @@ export const DownloadsTab: React.FC<DownloadsTabProps> = ({
                 task={task}
                 onCancel={onCancel}
                 onRemove={onRemove}
+                onRetry={onRetry}
                 onPlayMedia={onPlayMedia}
                 onCopyPath={copyToClipboard}
                 copiedPath={copiedPath}
@@ -80,12 +87,14 @@ export const DownloadsTab: React.FC<DownloadsTabProps> = ({
 
   return (
     <div className="space-y-2">
+      {copyError && <p role="alert">{copyError}</p>}
       {filtered.map((task) => (
         <DownloadRow
           key={task.id}
           task={task}
           onCancel={onCancel}
           onRemove={onRemove}
+          onRetry={onRetry}
           onPlayMedia={onPlayMedia}
           onCopyPath={copyToClipboard}
           copiedPath={copiedPath}

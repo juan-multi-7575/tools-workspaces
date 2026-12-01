@@ -99,6 +99,7 @@ class DownloadTask:
     started_at: float | None = None
     completed_at: float | None = None
     retryable: bool = True
+    display_title: str | None = None
 
 
 class DownloadManager:
@@ -127,7 +128,7 @@ class DownloadManager:
                     task = DownloadTask(id=row["id"], params=row.get("params") or {}, status=status,
                         result=row.get("result"), error=row.get("error"), created_at=row["created_at"],
                         started_at=row.get("started_at"), completed_at=row.get("completed_at"),
-                        retryable=bool(row.get("retryable")))
+                        retryable=bool(row.get("retryable")), display_title=row.get("display_title"))
                     if status == "interrupted":
                         task.error = "Download interrupted by application shutdown or restart."
                         task.completed_at = time.time()
@@ -149,7 +150,7 @@ class DownloadManager:
             rows.append({"id": t.id, "status": t.status,
                 "params": safe_params or {"url": public_url(t.params.get("url")),
                     "format_preset": t.params.get("format_preset"), "download_mode": t.params.get("download_mode")},
-                "retryable": safe_params is not None,
+                "retryable": safe_params is not None, "display_title": t.display_title if safe_params is not None else None,
                 "progress": t.progress_queue.latest, "result": t.result if t.status == "completed" else None,
                 # yt-dlp errors can include signed URLs or credentials.
                 "error": "Download failed; see the original session for details." if t.status == "failed" else None,
@@ -169,7 +170,10 @@ class DownloadManager:
         self.max_concurrent = max(1, int(value))
 
     def enqueue(self, params: dict[str, Any]) -> DownloadTask:
-        task = DownloadTask(id=uuid.uuid4().hex[:12], params=dict(params))
+        params = dict(params)
+        title = params.pop("_display_title", None)
+        title = re.sub(r"https?://\S+", "[URL]", title, flags=re.IGNORECASE).strip()[:160] if isinstance(title, str) else None
+        task = DownloadTask(id=uuid.uuid4().hex[:12], params=params, display_title=title or None)
         self.tasks[task.id] = task
         self._save()
         return task
@@ -178,7 +182,7 @@ class DownloadManager:
         task = self.get(task_id)
         if task is None or task.status not in ("failed", "cancelled", "interrupted") or not task.retryable:
             return None
-        return self.enqueue(task.params)
+        return self.enqueue({**task.params, "_display_title": task.display_title})
 
     def get(self, task_id: str) -> DownloadTask | None:
         return self.tasks.get(task_id)
@@ -187,7 +191,8 @@ class DownloadManager:
         return [{"id": t.id, "status": t.status, "progress": t.progress_queue.latest,
             "error": t.error, "params": {"url": public_url(t.params.get("url")),
                 "format_preset": t.params.get("format_preset"), "download_mode": t.params.get("download_mode")},
-            "result": t.result, "retryable": t.retryable, "created_at": t.created_at,
+            "result": t.result, "retryable": t.retryable, "display_title": t.display_title,
+            "cancelling": t.status == "running" and t.cancel_event.is_set(), "created_at": t.created_at,
             "started_at": t.started_at, "completed_at": t.completed_at} for t in self.tasks.values()]
 
     def clear_history(self) -> int:
