@@ -349,10 +349,11 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ url }),
     }),
-  deleteWorkspaceMedia: (workspaceId: string, filename: string) =>
-    request<{ deleted: boolean }>(`/api/workspaces/${workspaceId}/media/${encodeURIComponent(filename)}`, {
-      method: 'DELETE',
-    }),
+  repairWorkspace: (workspaceId: string) =>
+    request<{ id: string; name: string; templates: unknown[]; runs: unknown[] }>(
+      `/api/workspaces/${workspaceId}/repair`,
+      { method: 'POST' },
+    ),
   runPipelineStream: (
     workspaceId: string,
     payload: { nodes: DAGNode[]; edges?: DAGEdge[]; error_policy?: string; cache_policy?: 'reuse' | 'recompute' },
@@ -360,14 +361,14 @@ export const api = {
     options?: StreamOptions,
   ) => consumePipelineStream(resolveUrl(`/api/workspaces/${workspaceId}/pipeline/run-stream`), payload, onEvent, options),
   listTemplates: (workspaceId: string, starters = true, signal?: AbortSignal) =>
-    request<{ templates: { name: string; chain: string[] }[] }>(
+    request<{ starters: TemplateEntry[]; templates: TemplateEntry[] }>(
       `/api/workspaces/${workspaceId}/templates?starters=${starters}`, { signal },
     ),
-  saveTemplate: (workspaceId: string, name: string, chain: string[]) =>
-    request<{ name: string; chain: string[] }>(`/api/workspaces/${workspaceId}/templates`, {
+  saveTemplate: (workspaceId: string, name: string, chain: string[], defaultParams?: Record<string, Record<string, unknown>>) =>
+    request<TemplateEntry>(`/api/workspaces/${workspaceId}/templates`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, chain }),
+      body: JSON.stringify({ name, chain, default_params: defaultParams }),
     }),
   deleteTemplate: (workspaceId: string, name: string) =>
     request<{ ok: boolean }>(
@@ -552,5 +553,14 @@ export interface PipelineRunGroup {
     audio: MediaItem[]
     all_artifacts: MediaItem[]
   }
+}
+
+export interface TemplateEntry {
+  name: string
+  chain: string[]
+  desc?: string
+  default_params?: Record<string, Record<string, unknown>>
+  preset_id?: string
+  is_starter: boolean
 }
 

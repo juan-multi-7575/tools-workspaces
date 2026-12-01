@@ -21,7 +21,6 @@ import {
 } from 'lucide-react'
 import {
   api, errorMessage,
-  type Run,
   type ToolManifest,
   type PipelineRunGroup,
 } from '../lib/api'
@@ -41,7 +40,6 @@ export default function WorkspaceDetailPage() {
   useDocumentTitle('Tools Garage — workspace pipeline')
   const [view, setView] = useState<'pipeline' | 'media_hub'>('pipeline')
   const [tools, setTools] = useState<ToolManifest[]>([])
-  const [runs, setRuns] = useState<Run[]>([])
   const [pipelineRuns, setPipelineRuns] = useState<PipelineRunGroup[]>([])
   const [selectedRun, setSelectedRun] = useState<string | null>(null)
   const [trimTarget, setTrimTarget] = useState<string | null>(null)
@@ -100,7 +98,6 @@ export default function WorkspaceDetailPage() {
           }, 8000)
         }
         prevPipelineIdsRef.current = new Set(pipeline_runs.map((p) => p.pipeline_run_id))
-        setRuns(runs)
         setPipelineRuns(pipeline_runs)
         setSelectedRun(current=>current&&runs.some(r=>r.id===current)?current:runs[0]?.id||null)
         setMediaRefreshKey(key=>key+1)
@@ -133,7 +130,7 @@ export default function WorkspaceDetailPage() {
     return ()=>controller.abort()
   }, [])
   useEffect(()=>{
-    setRuns([]);setPipelineRuns([]);setSelectedRun(null);setInspectRunId(null);setPreviewTarget(null);setTrimTarget(null);setBranchMessage(null)
+    setPipelineRuns([]);setSelectedRun(null);setInspectRunId(null);setPreviewTarget(null);setTrimTarget(null);setBranchMessage(null)
     refreshRuns()
     return ()=>reads.current?.abort()
   },[id,refreshRuns])
@@ -401,7 +398,6 @@ export default function WorkspaceDetailPage() {
         <UnifiedMediaRunsHub
           workspaceId={id!}
           pipelineRuns={pipelineRuns}
-          runs={runs}
           onRefresh={refreshRuns}
           highlightRunId={justCompletedRunId}
           mediaRefreshKey={mediaRefreshKey}
