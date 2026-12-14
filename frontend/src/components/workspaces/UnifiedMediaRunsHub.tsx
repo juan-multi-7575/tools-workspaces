@@ -29,7 +29,6 @@ import {
   api,
   type WorkspaceMediaResponse,
   type PipelineRunGroup,
-  type Run,
   type MediaPackage,
 } from '../../lib/api'
 
@@ -79,7 +78,6 @@ export default function UnifiedMediaRunsHub({
 }: {
   workspaceId: string
   pipelineRuns: PipelineRunGroup[]
-  runs: Run[]
   onRefresh: () => void
   highlightRunId?: string | null
   mediaRefreshKey?: number

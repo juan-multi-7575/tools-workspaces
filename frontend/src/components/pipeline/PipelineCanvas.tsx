@@ -5,7 +5,7 @@ import { canonicalId } from '../../lib/toolIds'
 import { useCallback, useEffect, useMemo, useState, useRef } from 'react'
 import { ReactFlow, Background, Controls, MiniMap, useReactFlow, ReactFlowProvider, addEdge, type Connection, type Edge, type Node } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
-import { api, errorMessage, type ToolManifest } from '../../lib/api'
+import { api, errorMessage, type ToolManifest, type TemplateEntry } from '../../lib/api'
 import {
   CheckCircle2,
   Play,
@@ -30,7 +30,6 @@ import type { useCanvasRun } from '../../hooks/useCanvasRun'
 import ErrorBoundary from '../common/ErrorBoundary'
 
 import { nodeTypes, edgeTypes, defaultEdgeOptions, type ToolNodeData } from './CanvasRenderers'
-import { STARTER_WORKFLOWS } from '../../lib/starterWorkflows'
 type CanvasProps = { workspaceId:string; tools?:ToolManifest[]; execution:ReturnType<typeof useCanvasRun>; graph:CanvasGraph; persistence:ReturnType<typeof useCanvasPersistence> }
 function PipelineCanvasInner({workspaceId,tools:initialTools,execution,graph,persistence}:CanvasProps) {
   const { nodes,setNodes,onNodesChange,edges,setEdges,onEdgesChange,selectedEdgeId,histDepths,undo,redo } = graph
@@ -38,7 +37,9 @@ function PipelineCanvasInner({workspaceId,tools:initialTools,execution,graph,per
   const setSelectedEdgeId=(id:string|null)=>graph.select(null,id)
   const {saveStatus,showSavedToast,saveCanvasNow}=persistence
   const [tools, setTools] = useState<ToolManifest[]>(initialTools || [])
-  const [templates, setTemplates] = useState<{ name: string; chain: string[] }[]>([])
+  const [templates, setTemplates] = useState<TemplateEntry[]>([])
+  const [starters, setStarters] = useState<TemplateEntry[]>([])
+  const customTemplates = useMemo(() => templates.filter((t) => !t.is_starter), [templates])
   const [selectedTemplate, setSelectedTemplate] = useState('')
   const [templateName, setTemplateName] = useState('')
   const [isSaveTemplateOpen, setIsSaveTemplateOpen] = useState(false)
@@ -93,7 +94,7 @@ function PipelineCanvasInner({workspaceId,tools:initialTools,execution,graph,per
     const controller=new AbortController()
     if(initialTools?.length)setTools(initialTools)
     else api.listTools(controller.signal).then(({tools})=>{if(!controller.signal.aborted)setTools(tools)}).catch(()=>{})
-    api.listTemplates(workspaceId,true,controller.signal).then(({templates})=>{if(!controller.signal.aborted)setTemplates(templates)}).catch(()=>{})
+    api.listTemplates(workspaceId,true,controller.signal).then(({starters,templates})=>{if(!controller.signal.aborted){setStarters(starters||[]);setTemplates(templates||[])}}).catch(()=>{})
     return ()=>controller.abort()
   },[workspaceId,initialTools])
   useEffect(()=>()=>{if(clearArmTimerRef.current)clearTimeout(clearArmTimerRef.current)},[])
@@ -178,9 +179,17 @@ function PipelineCanvasInner({workspaceId,tools:initialTools,execution,graph,per
     const name = templateName.trim()
     if (!name || nodes.length === 0) return
     const chain = [...nodes].sort((a, b) => a.position.x - b.position.x).map((n) => n.data.toolId)
-    await api.saveTemplate(workspaceId, name, chain)
-    const { templates } = await api.listTemplates(workspaceId, true)
-    setTemplates(templates)
+    // Snapshot per-node params so the template reproduces the exact run.
+    const defaultParams: Record<string, Record<string, unknown>> = {}
+    for (const n of nodes) {
+      if (n.data?.params && Object.keys(n.data.params).length > 0) {
+        defaultParams[canonicalId(n.data.toolId)] = n.data.params
+      }
+    }
+    await api.saveTemplate(workspaceId, name, chain, defaultParams)
+    const { starters: s, templates: t } = await api.listTemplates(workspaceId, true)
+    setStarters(s || [])
+    setTemplates(t || [])
     setTemplateName('')
     setStatus({ ok: true, msg: `Saved template "${name}"` })
   }
@@ -249,10 +258,10 @@ function PipelineCanvasInner({workspaceId,tools:initialTools,execution,graph,per
                 <Sparkles className="size-3.5 text-brand-caramel" /> Starters:
               </span>
               <div className="flex flex-wrap items-center gap-1.5">
-                {STARTER_WORKFLOWS.map((wf) => (
+                {starters.map((wf) => (
                   <button
                     key={wf.name}
-                    onClick={() => loadWorkflowChain(wf.chain, wf.name, wf.defaultParams)}
+                    onClick={() => loadWorkflowChain(wf.chain, wf.name, wf.default_params)}
                     className="inline-flex items-center gap-1 rounded-xl border border-brand-sage bg-brand-cream/70 px-2.5 py-1 text-xs font-bold text-brand-espresso hover:bg-brand-caramel hover:text-surface-white hover:border-brand-caramel transition-all shadow-2xs active:scale-95"
                     title={wf.desc}
                   >
@@ -263,19 +272,19 @@ function PipelineCanvasInner({workspaceId,tools:initialTools,execution,graph,per
             </div>
 
             {/* Custom Saved Templates (empty canvas only) */}
-            {templates.length > 0 && (
+            {customTemplates.length > 0 && (
               <div className="flex items-center gap-1.5 pl-2 border-l border-brand-sage/60">
                 <select
                   value={selectedTemplate}
                   onChange={(e) => {
                     setSelectedTemplate(e.target.value)
-                    const tpl = templates.find((t) => t.name === e.target.value)
-                    if (tpl) loadWorkflowChain(tpl.chain, tpl.name)
+                    const tpl = customTemplates.find((t) => t.name === e.target.value)
+                    if (tpl) loadWorkflowChain(tpl.chain, tpl.name, tpl.default_params)
                   }}
                   className="rounded-xl border border-brand-sage bg-brand-cream/70 px-2.5 py-1 text-xs text-brand-espresso font-bold focus:border-brand-caramel focus:outline-none max-w-xs truncate"
                 >
-                  <option value="">— Saved Templates ({templates.length}) —</option>
-                  {templates.map((tpl) => (
+                  <option value="">— Saved Templates ({customTemplates.length}) —</option>
+                  {customTemplates.map((tpl) => (
                     <option key={tpl.name} value={tpl.name}>
                       {tpl.name} ({tpl.chain.length} tools)
                     </option>

@@ -5,44 +5,44 @@ from typing import Any
 
 from app import paths
 
-DEFAULT_CANVAS_NODES: list[dict[str, Any]] = [
-    {
-        "id": "downloader-1",
-        "type": "toolNode",
-        "position": {"x": 60, "y": 140},
-        "data": {
-            "label": "Media Downloader",
-            "toolId": "downloader",
-            "category": "video",
-            "inputKinds": ["url"],
-            "outputKinds": ["video", "audio"],
-            "params": {},
-        },
-    },
-    {
-        "id": "transcriber-2",
-        "type": "toolNode",
-        "position": {"x": 420, "y": 140},
-        "data": {
-            "label": "Audio Transcriber",
-            "toolId": "transcriber",
-            "category": "speech",
-            "inputKinds": ["audio", "video"],
-            "outputKinds": ["subtitles", "text"],
-            "params": {"model_size": "base"},
-        },
-    },
-]
+def _default_canvas_nodes() -> list[dict[str, Any]]:
+    """Build the starter canvas from the canonical starter template so the
+    default layout never drifts from the starter list served by the API."""
+    from app.registry import get
+    from app.workspaces import DEFAULT_STARTER_TEMPLATES
+
+    chain = DEFAULT_STARTER_TEMPLATES[0]["chain"]
+    nodes: list[dict[str, Any]] = []
+    for i, tool_id in enumerate(chain):
+        try:
+            label = get(tool_id).manifest.name
+        except Exception:
+            label = tool_id
+        nodes.append({
+            "id": f"{tool_id}-{i + 1}",
+            "type": "toolNode",
+            "position": {"x": 60 + i * 360, "y": 140},
+            "data": {
+                "label": label,
+                "toolId": tool_id,
+                "params": {},
+            },
+        })
+    return nodes
+
+
+DEFAULT_CANVAS_NODES: list[dict[str, Any]] = _default_canvas_nodes()
 
 DEFAULT_CANVAS_EDGES: list[dict[str, Any]] = [
     {
-        "id": "edge-downloader-1-transcriber-2",
-        "source": "downloader-1",
-        "target": "transcriber-2",
+        "id": f"edge-{DEFAULT_CANVAS_NODES[i]['id']}-{DEFAULT_CANVAS_NODES[i + 1]['id']}",
+        "source": DEFAULT_CANVAS_NODES[i]["id"],
+        "target": DEFAULT_CANVAS_NODES[i + 1]["id"],
         "type": "deletableEdge",
         "animated": True,
         "style": {"stroke": "#9D6638", "strokeWidth": 2.5},
     }
+    for i in range(len(DEFAULT_CANVAS_NODES) - 1)
 ]
 
 

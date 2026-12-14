@@ -33,6 +33,7 @@ export default function BottomArtifactsDock({
   const [runs, setRuns] = useState<Run[]>([])
   const [tab, setTab] = useState<'packages' | 'files' | 'runs'>('packages')
   const [loading, setLoading] = useState(false)
+  const [pendingDelete, setPendingDelete] = useState<{ kind: 'media' | 'run'; filename?: string; runId: string } | null>(null)
   const requestRef = useRef<AbortController | null>(null)
 
   const refresh = useCallback(() => {
@@ -64,18 +65,28 @@ export default function BottomArtifactsDock({
     return () => controller.abort()
   }, [refresh, refreshKey])
 
-  const handleDeleteMedia = async (filename: string, runId: string | undefined) => {
+  const handleDeleteMedia = (filename: string, runId: string | undefined) => {
     if (!runId) return
-    if (confirm(`Delete media item "${filename}"?`)) {
-      await api.deleteArtifact(workspaceId, runId, filename)
-      refresh()
-    }
+    setPendingDelete({ kind: 'media', filename, runId })
   }
 
-  const handleDeleteRun = async (runId: string) => {
-    if (confirm(`Delete run ${runId} and all artifacts?`)) {
-      await api.deleteRun(workspaceId, runId)
+  const handleDeleteRun = (runId: string) => {
+    setPendingDelete({ kind: 'run', runId })
+  }
+
+  const confirmDelete = async () => {
+    if (!pendingDelete) return
+    const { kind, filename, runId } = pendingDelete
+    setPendingDelete(null)
+    try {
+      if (kind === 'media' && filename) {
+        await api.deleteArtifact(workspaceId, runId, filename)
+      } else {
+        await api.deleteRun(workspaceId, runId)
+      }
       refresh()
+    } catch {
+      /* keep the dock usable; the next refresh surfaces the failure */
     }
   }
 
@@ -309,6 +320,51 @@ export default function BottomArtifactsDock({
               )}
             </div>
           )}
+        </div>
+      )}
+
+      {/* Custom delete confirmation (replaces native confirm) */}
+      {pendingDelete && (
+        <div className="fixed inset-0 z-modal flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+          <div className="absolute inset-0" onClick={() => setPendingDelete(null)} />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="dock-delete-title"
+            className="relative w-full max-w-md rounded-2xl border border-brand-sage bg-surface-white shadow-2xl overflow-hidden"
+          >
+            <div className="px-6 py-4 space-y-2">
+              <h3 id="dock-delete-title" className="text-sm font-bold text-brand-espresso flex items-center gap-2">
+                <Trash2 className="size-4 text-accent-contrast" />
+                {pendingDelete.kind === 'run' ? 'Delete run?' : 'Delete media file?'}
+              </h3>
+              <p className="text-xs text-brand-caramel-text leading-relaxed">
+                {pendingDelete.kind === 'run' ? (
+                  <>
+                    Delete run <span className="font-mono font-bold text-brand-espresso">“{pendingDelete.runId}”</span> and its artifacts? This cannot be undone.
+                  </>
+                ) : (
+                  <>
+                    Permanently delete media file <span className="font-mono font-bold text-brand-espresso">“{pendingDelete.filename}”</span>? This cannot be undone.
+                  </>
+                )}
+              </p>
+            </div>
+            <div className="flex items-center justify-end gap-2 border-t border-brand-sage/40 bg-brand-cream-dark/50 px-6 py-3.5">
+              <button
+                onClick={() => setPendingDelete(null)}
+                className="rounded-xl px-4 py-2 text-xs font-semibold text-brand-caramel-text hover:bg-brand-cream-dark transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={confirmDelete}
+                className="rounded-xl bg-accent-contrast px-4 py-2 text-xs font-bold text-brand-cream-light hover:bg-error-hover transition-all active:scale-95"
+              >
+                {pendingDelete.kind === 'run' ? 'Delete run' : 'Delete file'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>
