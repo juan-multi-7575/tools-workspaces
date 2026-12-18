@@ -30,9 +30,10 @@ import type { ToolPageProps } from '../../lib/toolPageTypes'
  * order down a left-hand patch rail; each module silkscreens its own
  * parameters and the rail shows the exact command the backend will receive.
  *
- * The backend runs `sox <input> <output> <effect.split()>` — so the whole
- * chain must flatten into one whitespace-separated string. That string is
- * shown verbatim before you run it; nothing here is a preview of a guess.
+ * The backend runs `sox <input> <output> <effect tokens>` — the effect string
+ * is split like a shell command line, so the whole chain must flatten into one
+ * tokenizable string. That string is shown verbatim before you run it; nothing
+ * here is a preview of a guess.
  */
 
 interface FieldSpec {
@@ -128,7 +129,10 @@ const STAGE_DEFS: StageDef[] = [
 const DEF_BY_ID = Object.fromEntries(STAGE_DEFS.map((def) => [def.id, def])) as Record<string, StageDef>
 
 interface Stage {
+  /** Instance id ("trim-1"), unique across a rack; lookups use defId instead. */
   id: string
+  /** Which STAGE_DEFS entry this stage is ("trim"), i.e. the DEF_BY_ID key. */
+  defId: string
   values: Record<string, string>
 }
 
@@ -138,6 +142,7 @@ function newStage(defId: string): Stage {
   stageCounter += 1
   return {
     id: `${defId}-${stageCounter}`,
+    defId,
     values: Object.fromEntries(def.fields.map((field) => [field.key, field.initial])),
   }
 }
@@ -161,9 +166,9 @@ export default function SoxPage({
 
   const inputPath = String(params.input_path ?? '')
 
-  // `input_path` is not in the manifest schema but the backend refuses to run
-  // without it, so the rack carries the gate itself rather than describing what
-  // the backend will answer.
+  // The rack carries the gate itself rather than describing what the backend
+  // will answer, so the missing input is announced before a run is attempted —
+  // even when a sparse manifest omits the key.
   const [inputTouched, setInputTouched] = useState(false)
   const inputInvalid = isRequiredKey('sox', 'input_path') && inputTouched && inputPath.trim() === ''
   const inputErrorId = 'sox-input-required'
@@ -172,19 +177,19 @@ export default function SoxPage({
   const rackString = useMemo(
     () =>
       stages
-        .map((stage) => ({ stage, token: DEF_BY_ID[stage.id].build(stage.values) }))
+        .map((stage) => ({ stage, token: DEF_BY_ID[stage.defId].build(stage.values) }))
         .filter((entry) => entry.token !== null)
         .map((entry) => entry.token as string)
         .join(' '),
     [stages],
   )
 
-  const invalidStages = stages.filter((stage) => DEF_BY_ID[stage.id].build(stage.values) === null)
+  const invalidStages = stages.filter((stage) => DEF_BY_ID[stage.defId].build(stage.values) === null)
   const diverged = lastRackString.current !== null && lastRackString.current !== effectParam
 
   const setStagesAndSync = (next: Stage[]) => {
     const joined = next
-      .map((stage) => DEF_BY_ID[stage.id].build(stage.values))
+      .map((stage) => DEF_BY_ID[stage.defId].build(stage.values))
       .filter((token) => token !== null)
       .join(' ')
     lastRackString.current = joined
@@ -248,8 +253,8 @@ export default function SoxPage({
               className="w-full rounded-lg border border-[#4a3a31] bg-[#171210] px-2.5 py-2 font-mono text-xs text-[#ffe0bd] placeholder-[#6b574a] focus:border-[#e0a96d] focus:outline-none"
             />
             <p className="font-mono text-[12px] leading-snug text-[#a08a76]">
-              {schema.effect?.description ?? 'SoX effect chain.'} Split on whitespace, and the tokens are appended
-              to the <code>sox</code> command line in the order written.
+              {schema.effect?.description ?? 'The effect string is split like a shell command line (quotes group words).'}{' '}
+              Tokens are appended to the <code>sox</code> command line in the order written.
             </p>
             {diverged && (
               <button
@@ -321,8 +326,8 @@ export default function SoxPage({
               accept="audio/*,video/*"
             />
             <p className="font-mono text-[12px] leading-snug text-[#a08a76]">
-              <code>input_path</code> is the audio or video file the rack reads. It is not declared in this
-              tool&apos;s manifest schema, but the run needs it.
+              <code>input_path</code> is the audio or video file the rack reads. The run requires it, and the
+              parameter schema declares it.
             </p>
             {inputInvalid && (
               <RequiredFieldError
@@ -354,7 +359,7 @@ export default function SoxPage({
 
           <ol className="mt-3 space-y-0">
             {stages.map((stage, index) => {
-              const def = DEF_BY_ID[stage.id]
+              const def = DEF_BY_ID[stage.defId]
               const token = def.build(stage.values)
               const valid = token !== null
               return (

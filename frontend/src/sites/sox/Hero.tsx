@@ -16,7 +16,7 @@ export default function Hero({ manifest }: { manifest: ToolManifest }) {
     <main className="sox-hero">
       <h1>Sound.<br />Through a chain.</h1>
       <p>{manifest.description}</p>
-      <code className="sox-command">{'sox <input> <effect tokens> <output>'}</code>
+      <code className="sox-command">{'sox <input> <output> <effect tokens>'}</code>
       <div className="sox-actions"><button disabled={busy} onClick={() => picker.current?.click()}>{busy ? 'Uploading…' : 'Choose audio'}</button><button onClick={() => navigate('/t/sox/workspace')}>Open an empty workspace</button></div>
       <input ref={picker} type="file" accept="audio/*" hidden aria-label="Choose audio file" onChange={e => { void upload(e.target.files?.[0]); e.target.value = '' }} />
       {error && <pre role="alert">{error}</pre>}
