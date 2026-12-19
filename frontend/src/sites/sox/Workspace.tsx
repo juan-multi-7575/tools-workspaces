@@ -70,14 +70,14 @@ export default function Workspace({ manifest, initialInputPath }: { manifest: To
   }
   return <div className="sox-root">
     <header className="sox-header"><Link to="/">All tools</Link><span>SoX / DSP effect rack</span></header>
-    <div className="sox-commandbar"><code>{`sox ${path || '<input>'} ${String(params.effect) || '<effect tokens>'} ${output}`}</code><small>Executed order: <code>{`sox ${path || '<input>'} ${output} ${String(params.effect) || '<effect tokens>'}`}</code></small></div>
+    <div className="sox-commandbar"><code>{`sox ${path || '<input>'} ${output} ${String(params.effect) || '<effect tokens>'}`}</code><small>Effects run after the output file, exactly as the line above shows.</small></div>
     <main className="sox-work" onDragOver={e => { if (e.dataTransfer.types.includes('Files')) e.preventDefault() }} onDrop={e => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); void upload(e.dataTransfer.files[0]) } }}>
       <section className="sox-rack"><h1>Signal chain</h1>
         <label htmlFor="sox-source">Input audio path</label><input id="sox-source" data-param-key="input_path" value={path} onChange={e => setKey('input_path', e.target.value)} placeholder="Paste an absolute path" />
-        <p className="sox-note">input_path is required, although the parameter schema does not list it.</p>
+        <p className="sox-note">input_path is required and declared in the parameter schema.</p>
         <button onClick={() => picker.current?.click()} disabled={uploading}>{uploading ? 'Uploading…' : 'Choose audio or drop it anywhere in the rack'}</button>
         <input ref={picker} type="file" accept="audio/*" hidden onChange={e => { void upload(e.target.files?.[0]); e.target.value = '' }} />
-        <p className="sox-note">Use WAV input for WAV output. A repeat run replaces the file on disk; saved downloads below last until you leave this page.</p>
+        <p className="sox-note">Use WAV input for WAV output. Every run writes its own output file, so a repeat run keeps the earlier one on disk; saved downloads below last until you leave this page.</p>
         <div className="sox-chain">{stages.map((stage, index) => <div className="sox-stage" key={index} draggable onDragStart={e => { setDrag(index); e.dataTransfer.setData('text/plain', String(index)) }} onDragOver={e => { if (drag !== null) e.preventDefault() }} onDrop={e => { if (drag === null) return; e.preventDefault(); e.stopPropagation(); const next = [...stages]; const [moved] = next.splice(drag, 1); next.splice(index, 0, moved); changeStages(next); setDrag(null) }} onDragEnd={() => setDrag(null)}>
           <label htmlFor={`sox-stage-${index}`}>Stage {index + 1} / drag to reorder</label>
           <input id={`sox-stage-${index}`} data-param-key="effect" value={stage} placeholder="Effect tokens, e.g. gain -3" onChange={e => changeStages(stages.map((s, i) => i === index ? e.target.value : s))} />

@@ -1,8 +1,23 @@
 # Multi-Tool Platform
 
 Local-first tool and pipeline workbench, with a separate Agent Query Hub in
-`query-hub/`. The application executes user-supplied scripts and is **not a
-multi-user service**.
+`query-hub/`. The workbench registers tools for media download, inspection and
+conversion, transcription and subtitles, OCR, documents, images, audio DSP,
+text translation and summarization, and scripted batch work — each runnable on
+its own or composed into a pipeline DAG. The application executes user-supplied
+scripts and is **not a multi-user service**.
+
+## Repository layout
+
+- `backend/` — the FastAPI tool server and its pytest suite.
+- `frontend/` — the Vite/React workbench and its node:test suite.
+- `query-hub/` — a standalone local agent query service with its own README.
+- `docs/` — design research, ADRs, and issue write-ups.
+- `start.sh` — starts the backend and frontend together.
+
+Runtime material lands in `uploads/`, `downloads/`, `workspaces/`, and
+`config/` (queue state lives in `config/downloads.json`). These are ignored by
+Git; never commit keys or secrets from them.
 
 ## Setup
 
@@ -66,9 +81,13 @@ npm --prefix frontend run build
 node --test query-hub/tests/*.test.js
 ```
 
-Backend tests require FFmpeg and FFprobe on `PATH`. The frontend quality gate
-includes tests, TypeScript and lint; warnings may still be reported. Query Hub
+The backend suite expects FFmpeg and FFprobe on `PATH` (the media tests fail
+without them); run one file with
+`PYTHONPATH=backend .venv/bin/python -m pytest backend/tests/<file> -q`.
+The frontend quality gate (`verify`) covers tests, TypeScript and lint, and
+warnings may still be reported; `build` is the production build check. Query Hub
 is started separately with `npm --prefix query-hub start`; see its README.
+
 Runtime data can contain private material. Query Hub data, generated exports,
 and uploads are no longer tracked; existing local copies are preserved. New
 clones start with an empty Query Hub database. Previously committed data remains

@@ -77,7 +77,7 @@ test('the five pages render server-side without a network call and expose every 
   const cases = [
     { id: 'mediainfo', keys: ['input_path'], Component: MediainfoPage },
     { id: 'streamlink', keys: ['url'], Component: StreamlinkPage },
-    { id: 'sox', keys: ['effect'], Component: SoxPage },
+    { id: 'sox', keys: ['effect', 'input_path'], Component: SoxPage },
     { id: 'demucs', keys: ['input_path'], Component: DemucsPage },
     { id: 'gallery-dl', keys: ['url'], Component: GalleryDlPage },
   ] as const

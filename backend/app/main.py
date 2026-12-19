@@ -137,6 +137,22 @@ async def local_security_boundary(request: Request, call_next):
     return await call_next(request)
 
 
+@app.middleware("http")
+async def reject_path_traversal(request: Request, call_next):
+    # ASGI hands middleware the percent-decoded path (`%2E%2E` -> `..`, `%2F`
+    # -> `/`), so every traversal attempt shows up here as a literal dot
+    # segment however it was encoded. Rejecting before routing keeps requests
+    # like `..%2F..` — which decodes into two segments and then matches no
+    # route at all — on the same INVALID_ID answer the per-route _safe_id
+    # checks give for `%2E%2E`. A segment that merely contains dots (a filename
+    # like `a..b.wav`) is untouched.
+    segments = request.scope.get("path", "").split("/")
+    if any(seg in (".", "..") for seg in segments):
+        return JSONResponse(
+            status_code=400, content={"error": public_error("INVALID_ID", "Invalid request path.")}
+        )
+    return await call_next(request)
+
 
 @app.get("/api/tools")
 async def list_tools():

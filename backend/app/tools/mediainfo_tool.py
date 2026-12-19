@@ -1,3 +1,5 @@
+import shlex
+import uuid
 import zipfile
 from pathlib import Path
 
@@ -160,12 +162,22 @@ class SoxTool(Tool):
         tags=["audio", "sox", "dsp", "effects", "filter"],
         input_kinds=[PortKind.audio],
         output_kinds=[PortKind.audio],
-        parameters_schema={"effect": {"type": "string"}},
+        parameters_schema={
+            "input_path": {"type": "string", "title": "Input Audio File", "default": ""},
+            "effect": {
+                "type": "string",
+                "title": "Effect Chain",
+                "description": "SoX effect arguments, split like a shell command line (quotes group words).",
+                "default": "",
+            },
+        },
     )
 
     async def execute(self, context: ToolRunContext) -> ToolResult:
         input_path = context.params.get("input_path")
-        effect = context.params.get("effect", "trim 0 10")
+        # An omitted effect means no effects. It must never mean a hidden
+        # default chain: a silently trimmed file is data loss wearing a mask.
+        effect = context.params.get("effect", "")
         if not isinstance(effect, str):
             return ToolResult(artifacts=[], status="failed", error="effect must be a string")
         if not input_path:
@@ -173,12 +185,24 @@ class SoxTool(Tool):
         src = Path(input_path)
         if not src.exists():
             return ToolResult(artifacts=[], status="failed", error=f"input file not found: {input_path}")
-        dest = tool_downloads_dir("sox") if context.kind == "standalone" else run_dir(
-            context.workspace_id or "tmp", context.run_id or "tmp"
-        )
+        try:
+            effect_tokens = shlex.split(effect)
+        except ValueError as err:
+            return ToolResult(artifacts=[], status="failed", error=f"effect cannot be split into arguments: {err}")
+        if context.kind == "standalone":
+            # A standalone run gets a directory of its own: two runs must never
+            # share a filename that overwrites the other's artifact in place
+            # (see test_41_sox_hardening.py and test_37's run isolation). The
+            # directory is a sibling of the tool directory because the
+            # recent-artifacts listing globs exactly downloads/<dir>/<file>.
+            dest = tool_downloads_dir(f"sox.{uuid.uuid4().hex[:12]}")
+        else:
+            dest = run_dir(context.workspace_id or "tmp", context.run_id or "tmp")
         dest.mkdir(parents=True, exist_ok=True)
-        out = dest / f"{Path(input_path).stem}_sox{Path(input_path).suffix}"
-        cmd = ["sox", input_path, str(out)] + effect.split()
+        out = dest / f"{src.stem}_sox{src.suffix}"
+        # The runner works with cwd=dest, so the input must be absolute or sox
+        # would look for it inside the output directory.
+        cmd = ["sox", str(src.resolve()), str(out)] + effect_tokens
         runner = AsyncSubprocessRunner(command=cmd, cwd=dest, timeout=300, tool_id=self.manifest.id)
         try:
             res = await runner.run(cancel_event=context.cancel_event, progress_queue=context.progress_queue)
@@ -188,7 +212,7 @@ class SoxTool(Tool):
             return ToolResult(artifacts=[], status="cancelled", error="cancelled")
         if res.timed_out:
             return ToolResult(artifacts=[], status="failed", error=f"sox timed out after {res.duration_seconds:.0f}s")
-        if res.exit_code != 0:
+        if res.exit_code != 0 or not out.exists():
             return ToolResult(artifacts=[], status="failed", error=res.stderr or f"sox exited with {res.exit_code}")
         return ToolResult(artifacts=[Artifact(path=str(out), kind=PortKind.audio, name=out.name)], status="completed")
 
