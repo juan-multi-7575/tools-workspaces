@@ -18,7 +18,8 @@ RETRY_FIELDS = frozenset({"url", "download_mode", "format_preset", "format_id", 
     "writeautomaticsub", "subtitleslangs", "embed_subs", "writethumbnail", "embed_thumbnail",
     "playlist_items", "no_playlist", "max_downloads", "playlist_start", "playlist_end", "playlist_reverse",
     "write_thumbnail", "embed_metadata", "embed_chapters", "limit_rate", "concurrent_fragments", "retries",
-    "socket_timeout", "windows_filenames", "force_overwrites", "format", "restrict_filenames", "output_template"})
+    "socket_timeout", "windows_filenames", "force_overwrites", "format", "restrict_filenames", "output_template",
+    "sponsorblock_remove", "sponsorblock_mark", "download_sections"})
 
 
 def public_url(value: Any) -> str:
