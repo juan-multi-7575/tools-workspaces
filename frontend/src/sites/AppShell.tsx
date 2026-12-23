@@ -38,7 +38,7 @@ function Shell() {
   const location = useLocation()
 
   const handleSendToTool = (toolId: string, inputPath: string) => {
-    navigate(`/?tool=${encodeURIComponent(toolId)}&input=${encodeURIComponent(inputPath)}`)
+    navigate(`/tools/${encodeURIComponent(toolId)}?input=${encodeURIComponent(inputPath)}`)
   }
 
   return (

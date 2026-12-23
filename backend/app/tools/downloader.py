@@ -123,6 +123,9 @@ CLI_FLAG_MAP: dict[str, str] = {
     "extractor_args": "--extractor-args",
     "user_agent": "--user-agent",
     "impersonate": "--impersonate",
+    "sponsorblock_remove": "--sponsorblock-remove",
+    "sponsorblock_mark": "--sponsorblock-mark",
+    "download_sections": "--download-sections",
 }
 
 
@@ -239,8 +242,20 @@ def build_ydl_opts(params: dict, outtmpl: str) -> dict:
         opts["force_overwrites"] = True
 
     if params.get("output_template"):
+        tpl = params["output_template"]
+        if not isinstance(tpl, str) or ".." in tpl or "/" in tpl or "\\" in tpl:
+            raise ValueError("output_template must be a filename without directories")
         # The template is resolved against the private job directory by execute_ydl.
-        opts["outtmpl"] = str(Path(outtmpl).parent / params["output_template"])
+        opts["outtmpl"] = str(Path(outtmpl).parent / tpl)
+
+    if params.get("sponsorblock_remove"):
+        opts["sponsorblock_remove"] = str(params["sponsorblock_remove"]).strip()
+
+    if params.get("sponsorblock_mark"):
+        opts["sponsorblock_mark"] = str(params["sponsorblock_mark"]).strip()
+
+    if params.get("download_sections"):
+        opts["download_sections"] = str(params["download_sections"]).strip()
 
     # Global and per-download anti-403 settings
     ytdlp_settings = {}
