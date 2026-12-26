@@ -34,10 +34,10 @@ const RESIZE_PRESETS = [
   { label: '50%', value: '50%' },
   { label: '75%', value: '75%' },
   { label: '200%', value: '200%' },
-  { label: 'w 1200', value: '1200x0' },
-  { label: 'h 1200', value: '0x1200' },
+  { label: 'w 1200', value: '1200x' },
+  { label: 'h 1200', value: 'x1200' },
   { label: 'Fit 800', value: '800x800>' },
-  { label: 'Fill 800', value: '800x800^' },
+  { label: 'Cover 800', value: '800x800^' },
 ]
 
 function formatBytes(bytes: number): string {
@@ -49,6 +49,14 @@ function formatBytes(bytes: number): string {
 
 function contentUrl(path: string): string {
   return resolveUrl(`/api/artifacts/content?path=${encodeURIComponent(path)}`)
+}
+
+function sameParams(left: Record<string, unknown>, right: Record<string, unknown> | null): boolean {
+  if (!right) return false
+  const leftKeys = Object.keys(left).sort()
+  const rightKeys = Object.keys(right).sort()
+  return leftKeys.length === rightKeys.length
+    && leftKeys.every((key, index) => key === rightKeys[index] && left[key] === right[key])
 }
 
 /**
@@ -70,17 +78,19 @@ export default function ImageMagickPage({
   const [params, setParams] = useState<Record<string, unknown>>(() =>
     initialInputPath ? { ...initialParams, input_path: initialInputPath } : initialParams,
   )
+  const [completedParams, setCompletedParams] = useState<Record<string, unknown> | null>(null)
   const [recent, setRecent] = useState<{ name: string; path: string; size: number }[]>([])
   const [uploading, setUploading] = useState(false)
   const [uploadError, setUploadError] = useState<string | null>(null)
   const [indexSizes, setIndexSizes] = useState<Record<string, number>>({})
 
   const inputPath = String(params.input_path ?? '')
+  const crop = String(params.crop ?? '')
   const formatOptions = useMemo(() => {
     const fromSchema = schema.format?.enum
-    return (fromSchema && fromSchema.length ? fromSchema : ['png', 'jpg', 'webp']).map(String)
+    return (fromSchema && fromSchema.length ? fromSchema : ['keep', 'png', 'jpg', 'webp']).map(String)
   }, [schema.format?.enum])
-  const quality = Number(params.quality ?? 85)
+  const quality = params.quality === '' ? Number.NaN : Number(params.quality ?? 85)
 
   const setKey = (key: string, value: unknown) => setParams((prev) => ({ ...prev, [key]: value }))
 
@@ -105,7 +115,9 @@ export default function ImageMagickPage({
     api
       .getRecentArtifacts()
       .then((res) => {
-        if (active) setIndexSizes(Object.fromEntries(res.artifacts.map((a) => [a.path, a.size])))
+        if (!active) return
+        setIndexSizes(Object.fromEntries(res.artifacts.map((a) => [a.path, a.size])))
+        setRecent(res.artifacts.filter((a) => IMAGE_KINDS.has(a.kind.toLowerCase())))
       })
       .catch(() => { if (active) setIndexSizes({}) })
     return () => { active = false }
@@ -117,6 +129,10 @@ export default function ImageMagickPage({
     try {
       const res = await api.uploadFile(file)
       setKey('input_path', res.path)
+      void api.getRecentArtifacts().then((index) => {
+        setRecent(index.artifacts.filter((a) => IMAGE_KINDS.has(a.kind.toLowerCase())))
+        setIndexSizes(Object.fromEntries(index.artifacts.map((a) => [a.path, a.size])))
+      }).catch(() => undefined)
     } catch (err) {
       setUploadError(`Upload failed: ${err instanceof Error ? err.message : String(err)}`)
     } finally {
@@ -126,10 +142,27 @@ export default function ImageMagickPage({
 
   const output = execute.state.result?.status === 'completed' ? execute.state.result.artifacts[0] : undefined
   const outputSize = output ? indexSizes[output.path] : undefined
+  const outputStale = Boolean(output && !sameParams(params, completedParams))
 
   const run = async () => {
-    const result = await execute.run(params)
-    if (result && result.status === 'completed') onComplete?.(result, params)
+    const snapshot = { ...params }
+    const result = await execute.run(snapshot)
+    if (result && result.status === 'completed') {
+      setCompletedParams(snapshot)
+      onComplete?.(result, snapshot)
+    }
+  }
+
+  const reset = () => {
+    execute.reset()
+    setCompletedParams(null)
+  }
+
+  const clear = () => {
+    reset()
+    setParams({ ...initialParams, input_path: '' })
+    setIndexSizes({})
+    setUploadError(null)
   }
 
   const stage = (
@@ -204,7 +237,7 @@ export default function ImageMagickPage({
                       : 'text-brand-cream-dark/70 hover:bg-brand-cream-dark/15'
                   }`}
                 >
-                  {option}
+                  {option === 'keep' ? 'Keep source' : option}
                 </button>
               ))}
             </div>
@@ -213,17 +246,28 @@ export default function ImageMagickPage({
           <div data-param-key="quality" className="space-y-2">
             <label htmlFor="im-quality" className="flex items-center justify-between font-mono text-[12px] uppercase tracking-wider text-brand-cream-dark/70">
               <span className="flex items-center gap-1.5"><Ruler className="size-3" /> {schema.quality?.title ?? 'quality'}</span>
-              <span className="rounded-sm bg-brand-caramel px-1.5 py-0.5 text-brand-cream-light">{quality}</span>
+              <span className="rounded-sm bg-brand-caramel px-1.5 py-0.5 text-brand-cream-light">{Number.isFinite(quality) && quality >= 1 && quality <= 100 ? quality : '—'}</span>
             </label>
-            <input
-              id="im-quality"
-              type="range"
-              min={1}
-              max={100}
-              value={Number.isFinite(quality) ? quality : 85}
-              onChange={(e) => setKey('quality', Number(e.target.value))}
-              className="w-full accent-brand-caramel"
-            />
+            <div className="flex items-center gap-2">
+              <input
+                id="im-quality"
+                type="range"
+                min={1}
+                max={100}
+                value={Number.isFinite(quality) && quality >= 1 && quality <= 100 ? quality : 85}
+                onChange={(e) => setKey('quality', Number(e.target.value))}
+                className="w-full accent-brand-caramel"
+              />
+              <input
+                type="number"
+                min={1}
+                max={100}
+                aria-label="Quality value"
+                value={params.quality === '' ? '' : Number.isFinite(quality) ? quality : ''}
+                onChange={(e) => setKey('quality', e.target.value === '' ? '' : Number(e.target.value))}
+                className="w-16 rounded-lg border border-brand-cream-dark/25 bg-brand-cream-dark/10 px-2 py-1 font-mono text-xs text-brand-cream-light"
+              />
+            </div>
           </div>
 
           <div data-param-key="resize" className="space-y-2">
@@ -252,6 +296,21 @@ export default function ImageMagickPage({
             </div>
           </div>
 
+          <div data-param-key="crop" className="space-y-2">
+            <label htmlFor="im-crop" className="flex items-center gap-1.5 font-mono text-[12px] uppercase tracking-wider text-brand-cream-dark/70">
+              <Crop className="size-3" /> {schema.crop?.title ?? 'crop'}
+            </label>
+            <input
+              id="im-crop"
+              type="text"
+              value={crop}
+              onChange={(e) => setKey('crop', e.target.value)}
+              placeholder={schema.crop?.placeholder ?? 'e.g. 800x600+0+0'}
+              className="w-full rounded-lg border border-brand-cream-dark/25 bg-brand-cream-dark/10 px-2.5 py-1.5 font-mono text-xs text-brand-cream-light placeholder-brand-cream-dark/40 focus:border-brand-caramel focus:outline-none"
+            />
+            <p className="font-mono text-[12px] text-brand-cream-dark/60">Optional; applied before resizing.</p>
+          </div>
+
           <button
             type="button"
             onClick={() => void run()}
@@ -263,18 +322,12 @@ export default function ImageMagickPage({
           </button>
           <button
             type="button"
-            onClick={() => { execute.reset(); setIndexSizes({}) }}
+            onClick={clear}
             disabled={execute.busy}
             className="flex w-full items-center justify-center gap-2 rounded-xl border border-brand-cream-dark/25 px-3 py-2 font-mono text-xs text-brand-cream-dark/80 disabled:opacity-40"
           >
-            <RotateCcw className="size-3.5" /> Clear canvas
+            <RotateCcw className="size-3.5" /> Clear all
           </button>
-          {execute.state.error && (
-            <div role="alert" className="rounded-xl border border-accent-contrast/60 bg-accent-contrast/15 p-3">
-              <p className="font-mono text-[12px] uppercase tracking-wider text-accent-contrast">Backend said</p>
-              <pre className="mt-1 whitespace-pre-wrap break-words font-mono text-[12px] leading-relaxed text-brand-cream-light">{execute.state.error}</pre>
-            </div>
-          )}
         </div>
       }
     >
@@ -284,7 +337,7 @@ export default function ImageMagickPage({
             <UploadCloud className="size-3.5 text-brand-caramel" />
             {schema.input_path?.title ?? 'input_path'}
             <span className="ml-1 rounded bg-brand-sage/30 px-1.5 py-0.5 font-mono text-[12px] text-brand-espresso">
-              {schema.input_path?.description ?? 'Path to input image file (PNG, JPG, WebP, etc.).'}
+              {schema.input_path?.description ?? 'An uploaded image or an image in artifact storage.'}
             </span>
           </label>
           <div
@@ -320,7 +373,7 @@ export default function ImageMagickPage({
             type="text"
             value={inputPath}
             onChange={(e) => setKey('input_path', e.target.value)}
-            placeholder="Absolute path on the server, e.g. /path/to/photo.jpg"
+            placeholder="Uploaded image or artifact path, e.g. /path/to/uploads/photo.jpg"
             className="w-full rounded-xl border border-brand-sage bg-brand-cream/60 px-3 py-2 font-mono text-xs text-brand-espresso focus:border-brand-caramel focus:outline-none"
           />
           {recent.length > 0 && (
@@ -340,17 +393,33 @@ export default function ImageMagickPage({
           )}
         </div>
 
-        <div className="grid gap-4 rounded-2xl bg-brand-espresso p-4 sm:grid-cols-2">
-          {stage('Input', String(params.format ?? 'webp').toUpperCase(), inputPath || undefined, recent.find((a) => a.path === inputPath)?.size)}
+        <div
+          className="grid gap-4 rounded-2xl bg-brand-espresso p-4 sm:grid-cols-2"
+          onDragOver={(e) => {
+            if (Array.from(e.dataTransfer.types).includes('Files')) e.preventDefault()
+          }}
+          onDrop={(e) => {
+            if (!Array.from(e.dataTransfer.types).includes('Files')) return
+            e.preventDefault()
+            const file = e.dataTransfer.files?.[0]
+            if (file) void handleUpload(file)
+          }}
+        >
+          {stage('Input', inputPath ? inputPath.split('.').pop()?.toUpperCase() ?? 'FILE' : 'EMPTY', inputPath || undefined, recent.find((a) => a.path === inputPath)?.size)}
           {stage('Output', (output?.name?.split('.').pop() ?? '—').toUpperCase(), output?.path, outputSize, output?.name)}
         </div>
+        {outputStale && (
+          <p role="status" className="rounded-lg border border-accent-contrast/40 bg-accent-contrast/10 px-3 py-2 text-xs text-accent-contrast">
+            Settings changed. Run Convert again to update this output.
+          </p>
+        )}
 
         {execute.state.phase !== 'idle' && (
           <ToolResultPanel
             state={execute.state}
             toolId="imagemagick"
             toolName={manifest.name}
-            onRerun={execute.reset}
+            onRerun={reset}
             onSendToTool={onSendToTool}
           />
         )}

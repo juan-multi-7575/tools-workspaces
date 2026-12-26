@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router-dom'
 import ImageMagickHero from '../sites/imagemagick/ImageMagickHero'
@@ -11,7 +12,7 @@ import type { ToolManifest } from '../lib/api'
 
 /**
  * Transcribed from the live `/api/tools/imagemagick` manifest. The assertions
- * below are about the four keys the backend actually declares — if the manifest
+ * below are about the keys the backend actually declares — if the manifest
  * grows a key, `the workspace surfaces every manifest parameter` fails rather
  * than the page quietly dropping it.
  */
@@ -27,21 +28,27 @@ const MANIFEST: ToolManifest = {
     input_path: {
       type: 'string',
       title: 'Input Image File',
-      description: 'Path to input image file (PNG, JPG, WebP, etc.).',
+      description: 'An uploaded image or an image in artifact storage.',
       default: '',
     },
-    format: { type: 'string', title: 'Target Format', enum: ['png', 'jpg', 'webp'], default: 'webp' },
+    format: { type: 'string', title: 'Target Format', enum: ['keep', 'png', 'jpg', 'webp'], default: 'keep' },
     quality: { type: 'number', title: 'Quality (1-100)', default: 85 },
     resize: {
       type: 'string',
       title: 'Resize Geometry',
-      placeholder: 'e.g. 800x600, 50%',
+      placeholder: 'e.g. 800x600 or 50%',
+      default: '',
+    },
+    crop: {
+      type: 'string',
+      title: 'Crop Geometry',
+      placeholder: 'e.g. 800x600+0+0',
       default: '',
     },
   },
 }
 
-const PARAM_KEYS = ['input_path', 'format', 'quality', 'resize']
+const PARAM_KEYS = ['input_path', 'format', 'quality', 'resize', 'crop']
 
 function renderHero() {
   return renderToStaticMarkup(
@@ -71,7 +78,7 @@ test('the workspace carries the home affordance back to the index', () => {
   assert.match(renderWorkspace(), /All tools/)
 })
 
-test('the workspace renders a control for all four manifest keys with data-param-key', () => {
+test('the workspace renders a control for every manifest key with data-param-key', () => {
   const html = renderWorkspace()
   for (const key of PARAM_KEYS) {
     assert.ok(
@@ -99,6 +106,8 @@ test('every manifest control carries the manifest’s own title and key', () => 
   for (const option of ['png', 'jpg', 'webp']) {
     assert.ok(html.includes(`>${option}<`), `format option "${option}" is not selectable`)
   }
+  assert.ok(html.includes('Keep source'), 'keeping the source format must be selectable')
+  assert.ok(html.includes('id="im-crop"'), 'crop geometry must have an editable control')
 })
 
 test('the signature: the resize geometry is editable in place and is the largest input', () => {
@@ -289,4 +298,24 @@ test('the home index reads the registry from the backend, not from a hardcoded l
   assert.match(source, /api\s*\n?\s*\.listTools|listTools\(/, 'the index must read api.listTools()')
   assert.match(source, /href|to=|\/tools/, 'the index must offer the existing catalog')
   assert.match(source, /\/dependencies/, 'the index must offer the dependency manager')
+})
+
+test('the legacy page uses valid geometry and exposes the same crop contract', async () => {
+  const source = await readFile(new URL('../pages/tools/ImageMagickPage.tsx', import.meta.url), 'utf8')
+  assert.ok(!source.includes('1200x0'), '1200x0 collapses to a 1x1 image')
+  assert.ok(!source.includes('0x1200'), '0x1200 collapses to a 1x1 image')
+  assert.ok(source.includes("value: '1200x'"))
+  assert.ok(source.includes("value: 'x1200'"))
+  assert.ok(source.includes('data-param-key="crop"'))
+  assert.ok(source.includes("option === 'keep' ? 'Keep source' : option"))
+})
+
+test('neither ImageMagick page renders a second copy of the backend error', async () => {
+  for (const path of [
+    '../pages/tools/ImageMagickPage.tsx',
+    '../sites/imagemagick/ImageMagickWorkspace.tsx',
+  ]) {
+    const source = await readFile(new URL(path, import.meta.url), 'utf8')
+    assert.doesNotMatch(source, /execute\.state\.error/, `${path} duplicated ToolResultPanel errors`)
+  }
 })
