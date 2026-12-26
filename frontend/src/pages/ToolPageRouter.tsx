@@ -23,14 +23,14 @@ export default function ToolPageRouter({
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
-    let active = true
+    const controller = new AbortController()
     setLoading(true)
     setError(null)
     setManifest(null)
     api
-      .listTools()
+      .listTools(controller.signal)
       .then(({ tools }) => {
-        if (!active) return
+        if (controller.signal.aborted) return
         const found = tools.find((tool) => tool.id === canonical)
         if (!found) {
           setError(`No tool is registered under the id "${canonical}".`)
@@ -41,12 +41,12 @@ export default function ToolPageRouter({
         setLoading(false)
       })
       .catch((err) => {
-        if (!active) return
+        if (controller.signal.aborted) return
         setError(errorMessage(err) || 'Could not reach the tools backend.')
         setLoading(false)
       })
     return () => {
-      active = false
+      controller.abort()
     }
   }, [canonical])
 
