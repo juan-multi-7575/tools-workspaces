@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { Download, ImageDown, Loader2, Ruler } from 'lucide-react'
 import { api, resolveUrl } from '../../lib/api'
 import type { ToolManifest } from '../../lib/api'
-import { useToolExecute } from '../../hooks/useToolExecute'
+import { initialParamsFromManifest, useToolExecute } from '../../hooks/useToolExecute'
 import { useToolDeps } from '../../hooks/useToolDeps'
 import DependencyGate from '../../components/deps/DependencyGate'
 import ToolResultPanel from '../../components/tools/ToolResultPanel'
@@ -29,6 +29,14 @@ function contentUrl(path: string): string {
   return resolveUrl(`/api/artifacts/content?path=${encodeURIComponent(path)}`)
 }
 
+function sameParams(left: Record<string, unknown>, right: Record<string, unknown> | null): boolean {
+  if (!right) return false
+  const leftKeys = Object.keys(left).sort()
+  const rightKeys = Object.keys(right).sort()
+  return leftKeys.length === rightKeys.length
+    && leftKeys.every((key, index) => key === rightKeys[index] && left[key] === right[key])
+}
+
 export interface ImageMagickWorkspaceProps {
   manifest: ToolManifest
   /** A path the hero already uploaded, carried across in the router state. */
@@ -47,12 +55,12 @@ export default function ImageMagickWorkspace({ manifest, initialInputPath }: Ima
   const fileRef = useRef<HTMLInputElement>(null)
 
   const schema = (manifest.parameters_schema ?? {}) as Record<string, FieldSpec>
-  const [params, setParams] = useState<Record<string, unknown>>(() => ({
-    format: schema.format?.default ?? '',
-    quality: schema.quality?.default ?? 85,
-    resize: schema.resize?.default ?? '',
-    input_path: initialInputPath ?? schema.input_path?.default ?? '',
-  }))
+  const [params, setParams] = useState<Record<string, unknown>>(() =>
+    initialParamsFromManifest(manifest, {
+      input_path: initialInputPath ?? schema.input_path?.default ?? '',
+    }),
+  )
+  const [completedParams, setCompletedParams] = useState<Record<string, unknown> | null>(null)
   const [recent, setRecent] = useState<ArtifactIndexEntry[]>([])
   const [index, setIndex] = useState<Record<string, number>>({})
   const [uploading, setUploading] = useState(false)
@@ -70,9 +78,10 @@ export default function ImageMagickWorkspace({ manifest, initialInputPath }: Ima
 
   const inputPath = String(params.input_path ?? '')
   const resize = String(params.resize ?? '')
-  const quality = Number(params.quality ?? 0)
+  const crop = String(params.crop ?? '')
+  const quality = params.quality === '' ? Number.NaN : Number(params.quality ?? 0)
   const formatOptions = useMemo(
-    () => (schema.format?.enum ?? []).map(String),
+    () => (schema.format?.enum?.length ? schema.format.enum : ['keep', 'png', 'jpg', 'webp']).map(String),
     [schema.format?.enum],
   )
 
@@ -103,6 +112,7 @@ export default function ImageMagickWorkspace({ manifest, initialInputPath }: Ima
     try {
       const uploaded = await api.uploadFile(file)
       setKey('input_path', uploaded.path)
+      refreshIndex().catch(() => undefined)
     } catch (cause: unknown) {
       setUploadError(cause instanceof Error ? cause.message : String(cause))
     } finally {
@@ -112,18 +122,27 @@ export default function ImageMagickWorkspace({ manifest, initialInputPath }: Ima
 
   const output = execute.state.result?.status === 'completed' ? execute.state.result.artifacts[0] : undefined
   const outputFormat = output?.name?.split('.').pop() ?? null
+  const outputStale = Boolean(output && !sameParams(params, completedParams))
 
   const run = async () => {
-    const result = await execute.run(params)
+    const snapshot = { ...params }
+    const result = await execute.run(snapshot)
     if (result?.status === 'completed') {
+      setCompletedParams(snapshot)
       // Sizes come from the backend's own index, written a moment ago.
       refreshIndex().catch(() => undefined)
     }
   }
 
-  const clear = () => {
+  const reset = () => {
     execute.reset()
-    setKey('input_path', '')
+    setCompletedParams(null)
+  }
+
+  const clear = () => {
+    reset()
+    setParams(initialParamsFromManifest(manifest, { input_path: '' }))
+    setUploadError(null)
   }
 
   return (
@@ -174,7 +193,7 @@ export default function ImageMagickWorkspace({ manifest, initialInputPath }: Ima
                     aria-pressed={String(params.format ?? '') === option}
                     onClick={() => setKey('format', option)}
                   >
-                    {option}
+                    {option === 'keep' ? 'Keep source' : option}
                   </button>
                 ))}
               </div>
@@ -184,22 +203,34 @@ export default function ImageMagickWorkspace({ manifest, initialInputPath }: Ima
             <div className="im-field" data-param-key="quality">
               <label className="im-field__label" htmlFor="im-quality" title="quality">
                 {schema.quality?.title ?? 'Quality'}
-                <span className="im-value">{Number.isFinite(quality) ? quality : '—'}</span>
+                <span className="im-value">{Number.isFinite(quality) && quality >= 1 && quality <= 100 ? quality : '—'}</span>
               </label>
-              <input
-                id="im-quality"
-                className="im-range"
-                type="range"
-                min={1}
-                max={100}
-                step={1}
-                value={Number.isFinite(quality) ? quality : 85}
-                onChange={(event) => setKey('quality', Number(event.target.value))}
-              />
-              {/* Checked against real runs: PNG output tracks quality too, but
-                  backwards, because magick reads it as zlib strength. */}
+              <div className="im-quality-controls">
+                <input
+                  id="im-quality"
+                  className="im-range"
+                  type="range"
+                  min={1}
+                  max={100}
+                  step={1}
+                  value={Number.isFinite(quality) && quality >= 1 && quality <= 100 ? quality : 85}
+                  onChange={(event) => setKey('quality', Number(event.target.value))}
+                />
+                <input
+                  className="im-quality-number"
+                  type="number"
+                  min={1}
+                  max={100}
+                  step={1}
+                  aria-label="Quality value"
+                  value={params.quality === '' ? '' : Number.isFinite(quality) ? quality : ''}
+                  onChange={(event) => setKey('quality', event.target.value === '' ? '' : Number(event.target.value))}
+                />
+              </div>
+              {/* Encoder behavior is format- and build-dependent; do not promise
+                  a universal file-size direction for every PNG. */}
               <p className="im-field__hint">
-                JPEG and WebP: higher is a bigger file. PNG: higher is a smaller one.
+                JPEG and WebP: higher usually means a bigger file. PNG behavior varies by format and ImageMagick build; compare output size.
               </p>
             </div>
 
@@ -240,14 +271,14 @@ export default function ImageMagickWorkspace({ manifest, initialInputPath }: Ima
               />
 
               <label className="im-sr" htmlFor="im-input">
-                Path to the input image on this machine
+                Path to an uploaded image or an image in artifact storage
               </label>
               <input
                 id="im-input"
                 className="im-input"
                 type="text"
                 value={inputPath}
-                placeholder="/absolute/path/on/this/machine.jpg"
+                placeholder="Uploaded image or artifact path"
                 onChange={(event) => setKey('input_path', event.target.value)}
               />
 
@@ -279,6 +310,21 @@ export default function ImageMagickWorkspace({ manifest, initialInputPath }: Ima
               )}
             </div>
 
+            <div className="im-field" data-param-key="crop">
+              <label className="im-field__label" htmlFor="im-crop" title="crop">
+                {schema.crop?.title ?? 'Crop Geometry'}
+              </label>
+              <input
+                id="im-crop"
+                className="im-input"
+                type="text"
+                value={crop}
+                placeholder={schema.crop?.placeholder ?? '800x600+0+0'}
+                onChange={(event) => setKey('crop', event.target.value)}
+              />
+              <p className="im-field__hint">Optional. Crop is applied before resizing.</p>
+            </div>
+
             <div className="im-field">
               <span className="im-field__label">What the geometry string means</span>
               <p className="im-field__hint">
@@ -306,7 +352,17 @@ export default function ImageMagickWorkspace({ manifest, initialInputPath }: Ima
           </div>
         </aside>
 
-        <main className="im-canvas">
+        <main
+          className="im-canvas"
+          onDragOver={(event) => {
+            if (Array.from(event.dataTransfer.types).includes('Files')) event.preventDefault()
+          }}
+          onDrop={(event) => {
+            if (!Array.from(event.dataTransfer.types).includes('Files')) return
+            event.preventDefault()
+            void upload(event.dataTransfer.files?.[0])
+          }}
+        >
           <div className="im-canvas__grid">
             <figure className="im-pane" style={{ margin: 0 }}>
               <figcaption className="im-pane__head">
@@ -329,7 +385,7 @@ export default function ImageMagickWorkspace({ manifest, initialInputPath }: Ima
                     <p className="im-empty__title">No image chosen yet.</p>
                     <p className="im-empty__body">
                       Choose a file with <strong>Choose an image</strong> on the intro page, drop one
-                      on this rail, or type a path this machine can read.
+                      on this rail or canvas, or choose an image from artifact storage.
                     </p>
                   </div>
                 )}
@@ -369,7 +425,7 @@ export default function ImageMagickWorkspace({ manifest, initialInputPath }: Ima
                     </p>
                     <p className="im-empty__body">
                       {execute.state.phase === 'idle'
-                        ? 'Set a format, a quality and a geometry, then press Convert. One file is written per run.'
+                        ? 'Keep the source format or choose one, then set quality, crop, and resize before converting.'
                         : 'The backend reported no artifact for this run. The full report is below the canvas.'}
                     </p>
                     <p className="im-empty__why">
@@ -386,6 +442,11 @@ export default function ImageMagickWorkspace({ manifest, initialInputPath }: Ima
                   </div>
                 )}
               </div>
+              {outputStale && (
+                <p className="im-stale" role="status">
+                  Settings changed. Run Convert again to update this output.
+                </p>
+              )}
               <dl className="im-pane__foot">
                 <dt>name</dt>
                 <dd>{output?.name ?? '—'}</dd>
@@ -415,7 +476,7 @@ export default function ImageMagickWorkspace({ manifest, initialInputPath }: Ima
                 state={execute.state}
                 toolId={IMAGEMAGICK_ID}
                 toolName={manifest.name}
-                onRerun={execute.reset}
+                onRerun={reset}
               />
             </div>
           )}
@@ -477,12 +538,6 @@ export default function ImageMagickWorkspace({ manifest, initialInputPath }: Ima
             ))}
           </div>
 
-          {execute.state.error && (
-            <div className="im-report__error" role="alert">
-              <h3>The backend reported</h3>
-              <pre>{execute.state.error}</pre>
-            </div>
-          )}
         </div>
 
         <div className="im-dock__gate">
